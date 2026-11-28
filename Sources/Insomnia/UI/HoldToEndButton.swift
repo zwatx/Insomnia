@@ -1,47 +1,46 @@
 import SwiftUI
 
-/// Press-and-hold "end session" control that sits to the right of the
-/// countdown in the status item.
+/// Press-and-hold "End Session" bar at the foot of the panel.
 ///
-/// A ring draws around the glyph for `Motion.holdDuration` while the mouse
-/// is down; only a completed ring ends the session. Releasing early, or
-/// dragging away, springs the ring back with no action, so a stray click
-/// while reaching for the menu bar clock cannot kill a session.
+/// A fill sweeps across the bar for `Motion.holdDuration` while the mouse
+/// is down; only a completed sweep ends the session. Releasing early, or
+/// dragging away, springs the fill back with no action, so a stray click
+/// cannot end a session. VoiceOver gets a plain action instead.
 struct HoldToEndButton: View {
     let reduceMotion: Bool
     let action: () -> Void
 
     @State private var progress: CGFloat = 0
-    /// Mouse is down and the ring is drawing.
+    /// Mouse is down and the fill is sweeping.
     @State private var holding = false
     /// A press is in flight (even after it was cancelled by dragging away),
     /// so a single gesture never restarts the hold.
     @State private var pressed = false
     @State private var holdTask: Task<Void, Never>?
 
-    private let ringDiameter: CGFloat = 18
-    private let lineWidth: CGFloat = 1.6
     /// Moving the pointer this far cancels the hold, so a drag that happens
-    /// to start on the button does not end the session.
+    /// to start on the bar does not end the session.
     private let cancelDistance: CGFloat = 12
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 9, style: .continuous) }
 
     var body: some View {
         ZStack {
-            Circle()
-                .stroke(Color.white.opacity(0.14), lineWidth: lineWidth)
-            Circle()
-                .trim(from: 0, to: progress)
-                .stroke(Color(brand: BrandPalette.violet), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-            Image(systemName: "xmark")
-                .font(.system(size: 7, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.85))
+            shape.fill(Color.red.opacity(0.12))
+            GeometryReader { proxy in
+                shape
+                    .fill(Color.red.opacity(0.32))
+                    .frame(width: proxy.size.width * progress)
+            }
+            .clipShape(shape)
+            Text(holding ? "Keep holding\u{2026}" : "Hold to End Session")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(Color.red)
+                .contentTransition(.opacity)
         }
-        .frame(width: ringDiameter, height: ringDiameter)
-        .scaleEffect(holding && !reduceMotion ? 1.12 : 1)
+        .frame(height: 32)
+        .scaleEffect(holding && !reduceMotion ? 0.98 : 1)
         .animation(Motion.snappy(reduceMotion: reduceMotion), value: holding)
-        .frame(width: 20, height: 20)
-        .contentShape(Rectangle())
+        .contentShape(shape)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
@@ -57,13 +56,15 @@ struct HoldToEndButton: View {
                     if holding { release() }
                 }
         )
-        .help("Hold to end the session")
+        .help("Press and hold to end the session")
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("End session")
+        .accessibilityAddTraits(.isButton)
         .accessibilityHint("Press and hold")
         .accessibilityAction { action() }
     }
 
-    /// Start drawing the ring and arm the completion.
+    /// Start the sweep and arm the completion.
     private func begin() {
         holding = true
         let duration = Motion.holdDuration
@@ -78,7 +79,7 @@ struct HoldToEndButton: View {
         }
     }
 
-    /// Released or dragged away before the ring closed: no action.
+    /// Released or dragged away before the sweep finished: no action.
     private func release() {
         holdTask?.cancel()
         holdTask = nil
@@ -92,8 +93,8 @@ struct HoldToEndButton: View {
         holdTask = nil
         holding = false
         action()
-        // The view normally leaves with the session; if it stays (nothing to
-        // end), the ring settles back so a second hold starts clean.
+        // The bar normally leaves with the session; if it stays (nothing to
+        // end), the fill settles back so a second hold starts clean.
         withAnimation(Motion.snappy(reduceMotion: reduceMotion)) {
             progress = 0
         }

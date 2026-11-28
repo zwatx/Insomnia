@@ -375,6 +375,9 @@ final class SessionManager {
     private let notifier: any Notifying
     private let clamshell: @Sendable () -> Bool?
     private let clock: @Sendable () -> Date
+    /// What the manager's clock reads now, for views that show the session
+    /// against it (the panel's progress and end time).
+    var now: Date { clock() }
     /// What the process table says a pid is now. Read only, to tell whether
     /// a recorded command is still running (`recordedLockHolder`).
     private let processLookup: @Sendable (Int32) -> ProcessLookup
