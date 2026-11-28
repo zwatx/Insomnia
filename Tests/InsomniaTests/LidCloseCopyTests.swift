@@ -34,13 +34,13 @@ final class LidCloseCopyTests: XCTestCase {
         XCTAssertTrue(note.contains("AirPods or an external mic"), note)
     }
 
-    /// The note sits right under the mute toggle, next to the other
+    /// The note is the mute toggle's subtitle, next to the other
     /// lid-close options.
     func testSettingsShowsTheMicrophoneNoteUnderTheMuteToggle() throws {
         let lid = try lidSection()
-        let toggle = try XCTUnwrap(lid.range(of: #"Toggle("Mute audio on lid close", isOn: bind(\.muteOnLidClose))"#))
-        let next = lid[toggle.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-        XCTAssertTrue(next.hasPrefix("Text(Self.microphoneNote)"), String(next.prefix(80)))
+        let toggle = try XCTUnwrap(lid.range(of: #"Toggle(isOn: bind(\.muteOnLidClose)) {"#))
+        let label = lid[toggle.upperBound...].split(separator: "\n").prefix(2).map { $0.trimmingCharacters(in: .whitespaces) }
+        XCTAssertEqual(label, [#"Text("Mute audio on lid close")"#, "Text(Self.microphoneNote)"])
     }
 
     func testReadmeExplainsTheMicrophone() throws {
