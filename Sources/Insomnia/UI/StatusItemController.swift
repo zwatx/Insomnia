@@ -682,10 +682,10 @@ final class StatusItemController: NSObject {
             ),
             throttledBrowsers: status.throttledBrowsers,
             relaunchProblems: status.relaunchProblems,
-            // A report about a network removed from the list since is not shown.
-            hotspotWarnings: status.hotspotPasswordReports
-                .filter { manager.config.rankedHotspots.contains($0.ssid) }
-                .map(\.menuLine),
+            // In the list's order now; a network removed since is not shown.
+            hotspotWarnings: manager.config.rankedHotspots.compactMap { ssid in
+                status.hotspotPasswordReports.first { $0.ssid == ssid }?.menuLine
+            },
             error: manager.lastError,
             commandRunning: manager.commandWarning,
             foreignSleep: manager.foreignSleepWarning,

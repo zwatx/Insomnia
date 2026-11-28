@@ -283,7 +283,7 @@ final class NetworkFailoverDriverTests: XCTestCase {
         XCTAssertEqual(joiner.calls.map(\.ssid), ["Office", "Office", "Office"])
         XCTAssertEqual(n.passwordReports, [HotspotPasswordReport(ssid: "Phone", problem: .missing)])
         XCTAssertEqual(published.value, [[HotspotPasswordReport(ssid: "Phone", problem: .missing)]])
-        XCTAssertEqual(notifier.posts.map(\.title), ["Hotspot not joined"])
+        XCTAssertEqual(notifier.posts.map(\.title), ["Fallback network skipped"])
         XCTAssertEqual(notifier.posts.map(\.body), ["No password is saved for \u{201C}Phone\u{201D}. Enter it in Settings."])
         n.stop()
     }
@@ -375,7 +375,7 @@ final class NetworkFailoverDriverTests: XCTestCase {
         let notifier = RecordingNotifier()
         let clock = FakeClock(Date(timeIntervalSince1970: 1_800_000_000))
         let n = driver(keychain: FakeKeychainStore(), joiner: joiner, notifier: notifier, clock: clock)
-        func skipped() -> Int { notifier.posts.filter { $0.title == "Hotspot not joined" }.count }
+        func skipped() -> Int { notifier.posts.filter { $0.title == "Fallback network skipped" }.count }
 
         await n.simulate(satisfied: false)
         for _ in 0..<2 {

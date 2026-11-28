@@ -1038,7 +1038,7 @@ final class NetworkFailover {
             .filter { order.contains($0.ssid) }
             .sorted { (order.firstIndex(of: $0.ssid) ?? .max) < (order.firstIndex(of: $1.ssid) ?? .max) }
         guard notifiedThisOutage.insert(ssid).inserted else { return }
-        notifier.post(title: "Hotspot not joined", body: problem.explanation(for: ssid))
+        notifier.post(title: "Fallback network skipped", body: problem.explanation(for: ssid))
     }
 
     private func clearReport(for ssid: String) {

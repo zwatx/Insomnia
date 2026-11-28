@@ -26,9 +26,10 @@ struct SettingsView: View {
     @State private var hotspotStates: [String: HotspotPasswordState] = [:]
     @State private var newHotspotSSID = ""
     @State private var newHotspotPassword = ""
-    /// A save for the add row or the password popover is waiting on the
-    /// keychain, which may be showing a dialog. One at a time.
-    @State private var hotspotSaving = false
+    /// The save waiting on the keychain, which may be showing a dialog:
+    /// the add row's (`""`) or a row's password popover's (its SSID). One
+    /// at a time.
+    @State private var savingHotspot: String?
     @State private var hotspotError: String?
     /// The network whose password popover is open, and what is typed in it.
     @State private var passwordEditor: String?
@@ -409,10 +410,12 @@ struct SettingsView: View {
                     TextField("Network name", text: $newHotspotSSID, prompt: Text("Network name"))
                         .labelsHidden()
                         .onChange(of: newHotspotSSID) { hotspotError = nil }
+                        .disabled(savingHotspot == "")
                     SecureField("Password", text: $newHotspotPassword, prompt: Text("Password"))
                         .labelsHidden()
                         .onSubmit(addHotspot)
-                    Button(hotspotSaving && passwordEditor == nil ? "Adding\u{2026}" : "Add", action: addHotspot)
+                        .disabled(savingHotspot == "")
+                    Button(savingHotspot == "" ? "Adding\u{2026}" : "Add", action: addHotspot)
                         .disabled(!canAddHotspot)
                 }
                 if let hotspotError {
@@ -545,9 +548,9 @@ struct SettingsView: View {
                 Spacer()
                 Button("Cancel") { passwordEditor = nil }
                     .keyboardShortcut(.cancelAction)
-                Button(hotspotSaving ? "Saving\u{2026}" : "Save") { savePassword(for: ssid) }
+                Button(savingHotspot == ssid ? "Saving\u{2026}" : "Save") { savePassword(for: ssid) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(editorPassword.isEmpty || hotspotSaving)
+                    .disabled(editorPassword.isEmpty || savingHotspot != nil)
             }
         }
         .padding(14)
@@ -566,7 +569,7 @@ struct SettingsView: View {
     }
 
     private var canAddHotspot: Bool {
-        !HotspotSSID.normalized(newHotspotSSID).isEmpty && !newHotspotPassword.isEmpty && !hotspotSaving
+        !HotspotSSID.normalized(newHotspotSSID).isEmpty && !newHotspotPassword.isEmpty && savingHotspot == nil
     }
 
     /// Saves the typed password, then puts the network last on the list.
@@ -579,12 +582,12 @@ struct SettingsView: View {
             hotspotError = "\u{201C}\(ssid)\u{201D} is already on the list. Use its key button to change the password."
             return
         }
-        hotspotSaving = true
+        savingHotspot = ""
         hotspotError = nil
         locationPermission.requestWhenInUse()
         Task {
             let failure = await Self.storePassword(password, for: ssid, in: secrets)
-            hotspotSaving = false
+            savingHotspot = nil
             if let failure {
                 hotspotError = failure
                 return
@@ -602,16 +605,18 @@ struct SettingsView: View {
 
     private func savePassword(for ssid: String) {
         let password = editorPassword
-        guard !password.isEmpty, !hotspotSaving else { return }
-        hotspotSaving = true
+        guard !password.isEmpty, savingHotspot == nil else { return }
+        savingHotspot = ssid
         editorError = nil
         Task {
             let failure = await Self.storePassword(password, for: ssid, in: secrets)
-            hotspotSaving = false
+            savingHotspot = nil
             if let failure {
-                editorError = failure
+                if passwordEditor == ssid { editorError = failure }
                 return
             }
+            // Removed while the save waited: it has no row to update.
+            guard manager.config.rankedHotspots.contains(ssid) else { return }
             hotspotStates[ssid] = .saved
             manager.services?.hotspotPasswordChanged(ssid: ssid)
             if passwordEditor == ssid { passwordEditor = nil }
@@ -642,6 +647,7 @@ struct SettingsView: View {
                 try await secrets.delete(ssid)
             } catch {
                 Log.error("could not delete a removed fallback network's password: \(error.localizedDescription)")
+                hotspotError = "\u{201C}\(ssid)\u{201D} was removed, but its saved password could not be deleted from the login keychain: \(error.localizedDescription)"
             }
         }
     }
