@@ -20,8 +20,9 @@
         AutomationProperties.Name="Insomnia">
     <!--
       Anchored above the tray like Windows 11's own flyouts. The hero strip
-      mirrors the upstream menu bar: the eye, then either the Days / Hours /
-      Minutes pills (idle) or the live countdown with hold-to-end (active).
+      shows the eye, then either the Days / Hours / Minutes pills (idle) or
+      the live countdown with hold-to-end (active). (The macOS app has since
+      moved time entry into a dropdown panel; this flyout keeps the pills.)
       Both states share the same cells, so switching never resizes the window;
       only transforms and opacity animate.
     -->

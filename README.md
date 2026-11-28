@@ -40,10 +40,6 @@
 > guarantee.
 > [Validation status](docs/release-validation.md) · [Apple's ventilation guidance](https://support.apple.com/en-us/102336)
 
-<p align="center">
-  <img src="docs/assets/session-flow.svg" alt="Illustrated menu-bar controls: enter Days, Hours, and Minutes, watch the countdown, and hold the end control to finish early. Click the eye or countdown to add time. Closing the lid is optional, and incomplete recovery needs attention." width="880">
-</p>
-
 ## Install
 
 Requires **macOS 26 or later on an Apple Silicon Mac**.
@@ -204,13 +200,18 @@ installer prints its pid.
 
 ## Using it
 
-1. **Start:** click the eye in the menu bar, enter Days / Hours / Minutes, and
-   press Enter.
-2. **Extend:** click the eye or countdown during a session and enter more time.
-3. **End early:** press and hold the end control beside the countdown.
-4. **Inspect or configure:** right-click for status, recovery warnings,
-   **Settings**, and **Quit Insomnia**. Quitting requests session cleanup and
-   can be refused while required recovery remains.
+Click the eye in the menu bar to open the panel.
+
+1. **Start:** pick a preset, or type a duration such as `45m`, `2h30m` or
+   `3d` and press Return. Return with nothing typed starts your default
+   preset. The menu bar shows the countdown beside the eye.
+2. **Extend:** open the panel during a session and add +15m, +1h, +4h, or a
+   custom amount.
+3. **End early:** press and hold **Hold to end session** in the panel.
+4. **Inspect or configure:** the panel shows status and recovery warnings,
+   with **Settings** and **Quit** at the bottom; right-click the eye for the
+   same in a quick menu. Quitting requests session cleanup and can be
+   refused while required recovery remains.
 
 You do not need to close the lid to use a timed session. Opening the lid does
 not end it, and a sleeping display is not the same as a sleeping Mac.

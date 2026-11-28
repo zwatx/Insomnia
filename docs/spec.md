@@ -93,11 +93,12 @@ recovery; newly written journals use `frozenProcesses`.
 
 ### 1. Timed sessions (the only way to keep the Mac awake)
 
-- Time is entered inline in the menu bar as Days / Hours / Minutes pills.
-  Enter with empty fields uses the configured default preset. Maximum 30 days.
+- A session is started from the panel under the status item: a preset
+  chip, or a custom duration ("45m", "2h30m", "3d"). Maximum 30 days.
 - While active the menu bar shows a second-resolution countdown. The redraw
   timer runs at 1 Hz and stops while the lid is closed.
-- Click the cup/countdown to enter an extension; hold the end control to end.
+- The panel adds time (+15m, +1h, +4h or a custom amount) and ends the
+  session with a press-and-hold control.
   Right-click opens the status, browser actions, Settings, and Quit menu.
 - Session start: write session + state to disk, arm the launchd backstop, and
   only then run `sudo pmset -a disablesleep 1`. A session never starts unless
@@ -1099,96 +1100,79 @@ older build is tightened when the app reads it:
   System Settings shows without a relaunch. With the flag off nothing is
   registered or unregistered at launch.
 
-### 11. Menu bar UI: inline time entry
+### 11. Menu bar UI: status item and panel
 
-Reference: the attached screenshot (coffee icon, then three rounded pill
-fields "Hours", "Minutes", "Seconds", each with a small "?" badge, sitting
-directly in the menu bar). Insomnia copies that interaction and the feel.
+**Status item.** The eye mark, closed while idle and open while a session
+holds sleep (it opens the moment a start is asked for). While a session
+runs or starts, a second-resolution countdown sits beside it. Nothing else
+lives in the bar. A click on either opens the panel; a right click (or
+ctrl-click) opens the quick menu: status lines (lid, watts, Wi-Fi, frozen
+apps, Docker), warnings, browser relaunch and audio actions, Settings and
+Quit.
 
-**Idle state.** A single coffee-cup status item. Nothing else in the bar.
+**Panel.** A Control Center-style dropdown under the item: a borderless,
+non-activating panel with the popover material and 14 pt corners. It takes
+key status so its text field can be typed in, without activating the app,
+so the app in front keeps its windows' focus. Esc, a click in another app
+or in one of Insomnia's own windows (it loses key), or a second click on
+the item closes it. It is built when it opens and
+released when it closes, so nothing of it runs while closed.
 
-**Entering a time.** Click the icon and the status item *expands in place*
-along the menu bar: three pill fields spring out to the right of the icon,
-one after another with a short stagger.
-
-```
-☕  ( Days ? ) ( Hours ? ) ( Minutes ? )
-```
-
-- Days · Hours · Minutes rather than the reference's Hours · Minutes · Seconds.
-  Seconds are meaningless for keeping a laptop awake and days are needed.
-  (Flip this in one line if you want the reference exactly.)
-- Each pill is a numeric field. Placeholder text is the unit name; typing
-  replaces it with the number and the pill grows to fit. Tab and Shift-Tab
-  move between pills, Enter starts the session, Esc collapses.
-- The "?" badge on each pill is a help affordance: hover shows a tooltip
-  ("Up to 30 days" etc.). It is not an input.
-- The current interface uses inline entry, not the preset-popover proposal
-  from the original design. Empty-field Enter starts the default preset.
-
-**Running state.** On Enter the pills collapse and morph into a compact
-second-resolution countdown next to the icon. Clicking the cup or countdown
-opens inline duration entry for an extension. Hold the end control to end the
-session. The right-click menu contains status lines (lid, watts, Wi-Fi, frozen
-apps, Docker), browser relaunch actions, Settings, and Quit.
+- Header: the eye, what Insomnia is doing ("Keeping your Mac awake",
+  "Starting…", or idle), and when the session ends ("Until 2:32 AM",
+  "tomorrow, 2:32 AM", a weekday within the week, or a date).
+- Idle: the presets as chips, the default preset marked, and a custom
+  duration field that takes the same forms as Settings. The field has
+  focus when the panel opens, and Return on it empty starts the default
+  preset, so the common case is one keystroke. A refused start says so
+  here; the full reason is in the status lines. A start refused while the
+  panel is closed puts a warning badge on the status item until the panel
+  is opened; the panel never reopens by itself.
+- Starting: the countdown the session will read, dimmed and ticking at
+  1 Hz, until the manager confirms it. Nothing that acts on a session is
+  offered until then.
+- Running: the countdown, a bar of the share still to run, and chips to
+  add time (+15m, +1h, +4h, or a custom amount). An extension shows its new
+  end at once. A session never ends more than 30 days from now, so an
+  amount that would pass that is not offered.
+- Status: the quick menu's status block, as rows, with the same actions.
+  It is its own view, so the countdown's 1 Hz redraw does not re-read the
+  battery.
+- Hold to end session: a bar that fills over 0.6 s while held; releasing
+  or dragging away springs it back with no action. VoiceOver gets a plain
+  action.
+- Settings… (⌘,) and Quit (⌘Q).
 
 Battery watts are read from `AppleSmartBattery` (`InstantAmperage` ×
-`Voltage`) on demand when status is requested. Never continuously polled.
+`Voltage`) on demand, when the menu or panel opens. Never continuously
+polled.
 
 **Motion and feel.** This is a hard requirement, not polish.
 
-- Everything animates with springs, except the fold that closes the pills
-  (a fixed-duration ease, so the slots can leave the moment the last pill
-  is gone), the pupil shrinking away as the lid drops (a 0.4 s ease-out,
-  no bounce) and the Reduce Motion crossfades.
-  Baseline: `.spring(response: 0.35, dampingFraction: 0.72)`; pill focus
-  bounce and chip taps use a snappier `.spring(response: 0.25,
-  dampingFraction: 0.6)` with a slight scale overshoot (1.0 → 1.06 → 1.0).
+- Everything animates with springs, except the pupil shrinking away as the
+  lid drops (a 0.4 s ease-out, no bounce) and the Reduce Motion
+  crossfades. Baseline: `.spring(response: 0.35, dampingFraction: 0.72)`;
+  taps use a snappier `.spring(response: 0.25, dampingFraction: 0.6)`.
 - The status item's width is never animated: `NSStatusItem.length` is
   written once per layout change (`StatusWidthWriter`), to the width the
-  SwiftUI layout of a custom `NSStatusItem` view reports once per open and
-  once per close, as every Apple item does. (Every length write makes
-  Control Center re-lay out the menu bar and blocks the app's next render
-  commit for 8–130 ms, so any per-frame width animation stutters; see the
-  menu bar smoothness design spec, revision 4.) Layout-changing state (the
-  phase, the pill slots, the error label) is set outside any animation
-  transaction, so the layout is computed once per state; the hosting view
-  is laid out at that width, anchored at the leading edge, and the item's
-  window reveals or clips it. Only scale, offset and opacity animate inside.
-- Each pill is a fixed slot sized by its placeholder at the typed weight and
-  padding, so typing a digit never changes the layout.
-- Pills appear with a staggered scale-and-fade (about 40 ms between pills)
-  inside their slots, which are all in the layout from the first frame.
-- On Esc and on Enter the pills fold toward the eye: each one slides left
-  by the slots before it, shrinks to 0.6 from its leading edge and fades,
-  on one 0.32 s ease curve, farthest pill first, 40 ms apart, sliding under
-  its neighbour. The slots leave in one relayout 0.36 s after the last
-  pill's step, and the width is written then, never across a visible pill.
-  On Enter the eye starts to open at once and the countdown scales in from
-  the leading edge after the slots have left, showing the time the session
-  will read once the manager confirms it and ticking at 1 Hz meanwhile;
-  the hold-to-end ring follows the confirmation. A click on the eye during
-  an Esc fold brings the pills back; during an Enter fold the pending start
-  owns the bar and the click does nothing until the manager answers.
-  Transitions carry their own animation,
-  so they run whatever transaction the layout change lands in.
+  SwiftUI layout reports once per phase change, as every Apple item does.
+  (Every length write makes Control Center re-lay out the menu bar and
+  blocks the app's next render commit for 8–130 ms, so any per-frame width
+  animation stutters; see the menu bar smoothness design spec, revision 4.)
+  The phase is set outside any animation transaction; the hosting view is
+  laid out at that width, anchored at the leading edge, and the item's
+  window reveals or clips it. Only scale, offset and opacity animate
+  inside. Countdown ticks never change the width (monospaced digits).
 - The eye's blink is a slower spring (response 0.95, damping fraction 0.9
   opening; 0.8 / 0.95 closing) so the lid lift and the lash hand-over are
   seen; the pupil scales in from 0.6 on its own bouncier spring 0.2 s later
   and eases out to 0.6 on close, clipped to the lens.
-- Typing happens in a non-activating key panel: the app in front stays
-  frontmost; only key status moves to the pills while typing, as with
-  Spotlight, and it returns when the pills close.
 - Number changes in the countdown use `.contentTransition(.numericText())`.
-- Focus ring is a soft glow that breathes in, not a hard outline.
 - Respect Reduce Motion: springs become short crossfades (0.15 s; the
-  blink 0.3 s), the fold is opacity only in place (0.2 s), the stagger is
-  zero.
-- Rendering matches the reference: dark rounded pills with a subtle
-  material, system font, SF Symbols icon, no custom images.
+  blink 0.3 s).
 
-Reference for taste: Apple's own Dynamic Island and Control Center
-transitions. If it feels like a web dropdown, it is wrong.
+Reference for taste: Apple's own Control Center and Dynamic Island. If it
+feels like a web dropdown, it is wrong.
 
 ## Event sources (complete list)
 
@@ -1245,14 +1229,15 @@ Insomnia/
       ShellTimeout.swift
       TmuxNudge.swift
     UI/
-      DurationInput.swift
+      DurationParser.swift
       HoldToEndButton.swift
       HotspotSecretStore.swift
       LiveStatusSource.swift
       MenuBarModel.swift
       Motion.swift
-      PillView.swift
       ReminderScheduler.swift
+      SessionPanel.swift
+      SessionPanelView.swift
       StatusMenu.swift
       SettingsView.swift
       StatusItemController.swift
