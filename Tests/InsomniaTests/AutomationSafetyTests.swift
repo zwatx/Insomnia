@@ -203,7 +203,7 @@ final class NetworkFailoverCancellationTests: XCTestCase {
         let keychain = FakeKeychainStore()
         try keychain.set(service: KeychainStore.service, account: "Phone", value: "secret")
         var config = Config()
-        config.hotspotSSID = "Phone"
+        config.hotspots = ["Phone"]
         let clock = self.clock!
         return NetworkFailover(paths: home.paths, keychain: keychain, hotspotJoiner: joiner,
             notifier: notifier, wifiInterface: "en0", clock: { clock.now }) { config }

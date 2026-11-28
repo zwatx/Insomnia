@@ -35,8 +35,8 @@ enum StatusMenu {
     /// Disabled status lines, a separator, then Settings… and Quit. Empty
     /// lines are dropped, and the separator only appears when something
     /// precedes it, so the menu never opens with a stray rule at the top.
-    /// `hotspotWarning` is the line about a hotspot password the failover
-    /// could not use (`HotspotPasswordProblem.menuLine`).
+    /// `hotspotWarnings` are the lines about fallback-network passwords
+    /// the failover could not use (`HotspotPasswordReport.menuLine`).
     /// `lidSimulationBuild` adds the line that marks a build with the
     /// scripts/simulate-lid.sh watcher compiled in (`LidSimulationBuild`),
     /// so such a build is never mistaken for a normal one.
@@ -53,7 +53,7 @@ enum StatusMenu {
         actions: String?,
         throttledBrowsers: [ThrottledBrowser],
         relaunchProblems: [String] = [],
-        hotspotWarning: String? = nil,
+        hotspotWarnings: [String] = [],
         error: String?,
         commandRunning: String? = nil,
         foreignSleep: String? = nil,
@@ -85,7 +85,7 @@ enum StatusMenu {
         for problem in relaunchProblems.compactMap(present) {
             out.append(Item(title: "\u{26A0} \(problem)", kind: .warning))
         }
-        if let hotspot = present(hotspotWarning) {
+        for hotspot in hotspotWarnings.compactMap(present) {
             out.append(Item(title: hotspot, kind: .warning))
         }
         // The sudo pmset left running comes before the session error: it
