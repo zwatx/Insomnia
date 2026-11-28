@@ -1113,26 +1113,32 @@ Quit.
 **Panel.** A Control Center-style dropdown under the item: a borderless,
 non-activating panel with the popover material and 14 pt corners. It takes
 key status so its text field can be typed in, without activating the app,
-so the app in front keeps its windows' focus. Esc, a click in another app,
-or a second click on the item closes it. It is built when it opens and
+so the app in front keeps its windows' focus. Esc, a click in another app
+or in one of Insomnia's own windows (it loses key), or a second click on
+the item closes it. It is built when it opens and
 released when it closes, so nothing of it runs while closed.
 
 - Header: the eye, what Insomnia is doing ("Keeping your Mac awake",
   "Starting…", or idle), and when the session ends ("Until 2:32 AM",
   "tomorrow, 2:32 AM", a weekday within the week, or a date).
 - Idle: the presets as chips, the default preset marked, and a custom
-  duration field that takes the same forms as Settings. A refused start
-  says so here; the full reason is in the status lines.
+  duration field that takes the same forms as Settings. The field has
+  focus when the panel opens, and Return on it empty starts the default
+  preset, so the common case is one keystroke. A refused start says so
+  here; the full reason is in the status lines. A start refused while the
+  panel is closed puts a warning badge on the status item until the panel
+  is opened; the panel never reopens by itself.
 - Starting: the countdown the session will read, dimmed and ticking at
   1 Hz, until the manager confirms it. Nothing that acts on a session is
   offered until then.
 - Running: the countdown, a bar of the share still to run, and chips to
   add time (+15m, +1h, +4h, or a custom amount). An extension shows its new
-  end at once.
+  end at once. A session never ends more than 30 days from now, so an
+  amount that would pass that is not offered.
 - Status: the quick menu's status block, as rows, with the same actions.
   It is its own view, so the countdown's 1 Hz redraw does not re-read the
   battery.
-- Hold to End Session: a bar that fills over 0.6 s while held; releasing
+- Hold to end session: a bar that fills over 0.6 s while held; releasing
   or dragging away springs it back with no action. VoiceOver gets a plain
   action.
 - Settings… (⌘,) and Quit (⌘Q).

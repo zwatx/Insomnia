@@ -203,10 +203,11 @@ installer prints its pid.
 Click the eye in the menu bar to open the panel.
 
 1. **Start:** pick a preset, or type a duration such as `45m`, `2h30m` or
-   `3d` and press Return. The menu bar shows the countdown beside the eye.
+   `3d` and press Return. Return with nothing typed starts your default
+   preset. The menu bar shows the countdown beside the eye.
 2. **Extend:** open the panel during a session and add +15m, +1h, +4h, or a
    custom amount.
-3. **End early:** press and hold **Hold to End Session** in the panel.
+3. **End early:** press and hold **Hold to end session** in the panel.
 4. **Inspect or configure:** the panel shows status and recovery warnings,
    with **Settings** and **Quit** at the bottom; right-click the eye for the
    same in a quick menu. Quitting requests session cleanup and can be
