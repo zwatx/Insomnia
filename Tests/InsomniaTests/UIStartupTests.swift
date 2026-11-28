@@ -102,8 +102,9 @@ final class UIStartupTests: XCTestCase {
         // status lines and the menu.
         XCTAssertEqual(rig.model.startError, MenuBarModel.startFailedText)
         XCTAssertEqual(rig.manager.lastError, "could not arm backstop: fake launchd refused")
-        // The bare mark again.
-        XCTAssertEqual(rig.measuredWidth(), rig.measuredWidth(MenuBarModel()))
+        // No countdown; with the panel closed, the mark carries the warning
+        // badge until the panel is opened.
+        XCTAssertGreaterThan(rig.measuredWidth(), rig.measuredWidth(MenuBarModel()))
     }
 
     @MainActor

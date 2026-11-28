@@ -30,6 +30,8 @@ struct SessionPanelView: View {
     @State private var custom = ""
     @State private var customOpen = false
     @FocusState private var customFocused: Bool
+    /// Return was pressed on text that is not a duration.
+    @State private var showFormatHint = false
 
     private var reduceMotion: Bool { reduceMotionEnv || Motion.reduceMotion }
     private var starting: Bool { model.phase == .starting }
@@ -157,13 +159,17 @@ struct SessionPanelView: View {
                     .opacity(starting ? 0.4 : 1)
                     .accessibilityHidden(true)
             }
-            if running {
+            if running, let session = manager.session {
+                let room = Self.extendRoom(session: session, now: manager.now, maxDuration: manager.config.maxDuration)
                 VStack(alignment: .leading, spacing: 6) {
                     sectionLabel("Add time")
                     HStack(spacing: 6) {
                         ForEach(Self.extendChoices, id: \.self) { seconds in
                             Button("+\(chipLabel(for: seconds))") { actions.extend(seconds) }
                                 .buttonStyle(ChipStyle())
+                                // An amount past the 30-day cap would be cut short.
+                                .disabled(seconds > room)
+                                .accessibilityLabel("Add \(Self.spokenDuration(seconds))")
                         }
                         Button {
                             customOpen.toggle()
@@ -176,12 +182,28 @@ struct SessionPanelView: View {
                         .accessibilityLabel("Custom amount")
                     }
                     if customOpen {
-                        customField(verb: "Add", perform: actions.extend)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        customField(verb: "Add", defaultPreset: nil, limit: room, limitText: "more", perform: actions.extend)
+                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                     }
                 }
             }
         }
+    }
+
+    /// How much an extension can still add: the session never ends more
+    /// than `maxDuration` from now (`SessionMath.extended`).
+    static func extendRoom(session: Session, now: Date, maxDuration: TimeInterval) -> TimeInterval {
+        max(0, now.addingTimeInterval(maxDuration).timeIntervalSince(session.endsAt))
+    }
+
+    /// "15 minutes", "1 hour", "2 days, 4 hours": what VoiceOver reads for
+    /// a chip whose label is the short form.
+    static func spokenDuration(_ seconds: TimeInterval) -> String {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = [.day, .hour, .minute]
+        formatter.unitsStyle = .full
+        formatter.maximumUnitCount = 2
+        return formatter.string(from: seconds) ?? chipLabel(for: seconds)
     }
 
     // MARK: Idle
@@ -189,51 +211,102 @@ struct SessionPanelView: View {
     private var startSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionLabel("Stay awake for")
-            let presets = manager.config.presets.filter { $0 > 0 && $0 <= manager.config.maxDuration }
+            let maxDuration = manager.config.maxDuration
+            let defaultPreset = manager.config.defaultPreset
+            let presets = manager.config.presets.filter { $0 > 0 && $0 <= maxDuration }
             if !presets.isEmpty {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
                     ForEach(presets, id: \.self) { seconds in
+                        let isDefault = seconds == defaultPreset
                         Button(chipLabel(for: seconds)) { actions.start(seconds) }
-                            .buttonStyle(ChipStyle(selected: seconds == manager.config.defaultPreset))
-                            .help(seconds == manager.config.defaultPreset ? "Default preset" : "")
+                            .buttonStyle(ChipStyle(selected: isDefault))
+                            .help(isDefault ? "Default: press Return in the field below" : chipLabel(for: seconds))
+                            .accessibilityLabel(Self.spokenDuration(seconds))
+                            .accessibilityValue(isDefault ? "Default" : "")
+                            .accessibilityAddTraits(isDefault ? .isSelected : [])
                     }
                 }
             }
-            customField(verb: "Start", perform: actions.start)
+            customField(
+                verb: "Start",
+                defaultPreset: defaultPreset > 0 && defaultPreset <= maxDuration ? defaultPreset : nil,
+                limit: maxDuration,
+                limitText: "",
+                perform: actions.start
+            )
             if let error = model.startError {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
         }
+        // Typing a time is the quick path: the field takes the keys as soon
+        // as the panel opens (it is key anyway).
+        .onAppear { customFocused = true }
     }
 
     // MARK: Custom duration
 
-    private func customField(verb: String, perform: @escaping (TimeInterval) -> Void) -> some View {
-        let parsed = DurationParser.seconds(from: custom)
-        let tooLong = parsed.map { $0 > manager.config.maxDuration } ?? false
-        let submit = {
-            guard let parsed, !tooLong else { return }
-            perform(parsed)
-            custom = ""
+    /// What Return or the button does with the field as it stands.
+    enum CustomEntry: Equatable {
+        case run(TimeInterval)
+        /// Not a duration: say which forms are.
+        case invalid
+        /// More than `limit` allows.
+        case tooLong
+        /// Empty, with no default to fall back on.
+        case empty
+    }
+
+    /// Empty text starts the default preset where there is one (starting,
+    /// not extending), so the common case is one keystroke.
+    static func customEntry(text: String, defaultPreset: TimeInterval?, limit: TimeInterval) -> CustomEntry {
+        if text.trimmingCharacters(in: .whitespaces).isEmpty {
+            return defaultPreset.map { .run($0) } ?? .empty
         }
+        guard let seconds = DurationParser.seconds(from: text) else { return .invalid }
+        return seconds > limit ? .tooLong : .run(seconds)
+    }
+
+    private func customField(
+        verb: String,
+        defaultPreset: TimeInterval?,
+        limit: TimeInterval,
+        limitText: String,
+        perform: @escaping (TimeInterval) -> Void
+    ) -> some View {
+        let entry = Self.customEntry(text: custom, defaultPreset: defaultPreset, limit: limit)
+        let submit = {
+            switch entry {
+            case let .run(seconds):
+                perform(seconds)
+                custom = ""
+                showFormatHint = false
+            case .invalid:
+                showFormatHint = true
+            case .tooLong, .empty:
+                break
+            }
+        }
+        let prompt = defaultPreset.map { "Custom, or Return for \(chipLabel(for: $0))" } ?? "Custom: 45m, 2h30m, 3d"
+        let limitLabel = limitText.isEmpty ? Self.spokenDuration(limit) : "\(Self.spokenDuration(limit)) \(limitText)"
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                TextField("Custom", text: $custom, prompt: Text("Custom: 45m, 2h30m, 3d"))
+                TextField("Custom duration", text: $custom, prompt: Text(prompt))
                     .textFieldStyle(.roundedBorder)
                     .focused($customFocused)
                     .onSubmit(submit)
+                    .onChange(of: custom) { showFormatHint = false }
                 Button(verb, action: submit)
                     .buttonStyle(.borderedProminent)
-                    .disabled(parsed == nil || tooLong)
+                    .disabled(entry == .empty || entry == .tooLong)
             }
-            if !custom.isEmpty, parsed == nil {
+            if showFormatHint, entry == .invalid {
                 Text("Use minutes, hours or days: 45m, 2h30m, 3d")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if tooLong {
-                Text("Up to \(chipLabel(for: manager.config.maxDuration))")
+            } else if entry == .tooLong {
+                Text("Up to \(limitLabel)")
                     .font(.caption)
                     .foregroundStyle(.orange)
             }

@@ -32,7 +32,7 @@ struct HoldToEndButton: View {
                     .frame(width: proxy.size.width * progress)
             }
             .clipShape(shape)
-            Text(holding ? "Keep holding\u{2026}" : "Hold to End Session")
+            Text(holding ? "Keep holding\u{2026}" : "Hold to end session")
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(Color.red)
                 .contentTransition(.opacity)
@@ -57,6 +57,13 @@ struct HoldToEndButton: View {
                 }
         )
         .help("Press and hold to end the session")
+        // A hold in flight must not fire after the bar has gone (the
+        // session ended on its own mid-hold).
+        .onDisappear {
+            holdTask?.cancel()
+            holdTask = nil
+            holding = false
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("End session")
         .accessibilityAddTraits(.isButton)

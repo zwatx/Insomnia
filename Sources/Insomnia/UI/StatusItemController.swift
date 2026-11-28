@@ -38,9 +38,10 @@ final class StatusItemController: NSObject {
     private(set) var panel: SessionPanel?
     /// Watches for clicks in other apps while the panel is open.
     private var outsideClickMonitor: Any?
-    /// When the panel last closed. A click on the status item that closed
-    /// it (the panel resigns key first) must not reopen it straight away.
-    private var panelClosedAt: Date?
+    /// When the panel was last dismissed from outside (it lost key, or a
+    /// click landed in another app). The click on the status item that
+    /// caused that must not reopen it straight away.
+    private var panelDismissedAt: Date?
     /// 1 Hz redraw of the projected countdown while a start is pending, so
     /// it does not sit frozen for the seconds the recovery agent and pmset
     /// take and then jump on confirmation.
@@ -233,10 +234,11 @@ final class StatusItemController: NSObject {
         model.iconBounce += 1
         if panel != nil {
             closePanel()
-        } else if let closed = panelClosedAt, Date().timeIntervalSince(closed) < 0.3 {
-            // This click is the one that just closed the panel (it resigned
-            // key as the mouse went down); swallow it rather than reopen.
-            panelClosedAt = nil
+        } else if let dismissed = panelDismissedAt, Date().timeIntervalSince(dismissed) < 0.3 {
+            // This click is the one that just dismissed the panel (it
+            // resigned key as the mouse went down); swallow it rather than
+            // reopen.
+            panelDismissedAt = nil
         } else {
             openPanel()
         }
@@ -260,7 +262,10 @@ final class StatusItemController: NSObject {
             quit: { NSApplication.shared.terminate(nil) },
             relaunchBrowser: { [weak self] browser in
                 self?.closePanel()
-                self?.relaunchBrowser(browser)
+                // Ask on the next turn: the prompt runs a modal loop, which
+                // must not start inside the panel's own button action while
+                // the panel is being torn down.
+                DispatchQueue.main.async { self?.relaunchBrowser(browser) }
             },
             stopWaitingForOutput: { [weak self] waiting in
                 guard let self else { return }
@@ -271,17 +276,28 @@ final class StatusItemController: NSObject {
         let content = NSHostingView(rootView: SessionPanelView(model: model, manager: manager, status: status, actions: actions))
         content.sizingOptions = [.intrinsicContentSize]
         let panel = SessionPanel(content: content)
-        panel.onDismiss = { [weak self] in self?.closePanel() }
+        panel.onDismiss = { [weak self] in self?.dismissPanel() }
         let size = content.fittingSize
         let anchor = button?.window?.frame ?? .zero
         panel.place(size: CGSize(width: SessionPanelView.width, height: size.height), under: anchor, on: button?.window?.screen)
         self.panel = panel
         model.panelOpen = true
         panel.makeKeyAndOrderFront(nil)
-        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.closePanel() }
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            Task { @MainActor in self?.dismissPanel() }
         }
     }
+
+    /// Closed from outside the item: Esc, lost key, a click in another app.
+    private func dismissPanel() {
+        guard panel != nil else { return }
+        panelDismissedAt = Date()
+        closePanel()
+    }
+
+    /// Whether the global click monitor is installed; it exists only while
+    /// the panel is open.
+    var watchesOutsideClicks: Bool { outsideClickMonitor != nil }
 
     func closePanel() {
         guard let panel else { return }
@@ -293,8 +309,9 @@ final class StatusItemController: NSObject {
         DispatchQueue.main.async { panel.contentView = nil }
         if let monitor = outsideClickMonitor { NSEvent.removeMonitor(monitor) }
         outsideClickMonitor = nil
-        panelClosedAt = Date()
         model.panelOpen = false
+        // Seen: the panel showed it. A refusal that lands while the panel is
+        // closed stays, badged on the status item, until the panel is opened.
         model.startError = nil
     }
 
@@ -358,7 +375,10 @@ final class StatusItemController: NSObject {
                 }
             } else if model.phase == .starting {
                 // Start refused: back to idle, and the panel says so. The
-                // full reason is in its status lines and the right-click menu.
+                // full reason is in its status lines and the right-click
+                // menu. With the panel closed, the status item carries a
+                // warning badge until it is opened; it is never reopened by
+                // itself, which would take keystrokes from the app in front.
                 model.phase = .idle
                 model.startError = MenuBarModel.startFailedText
             }

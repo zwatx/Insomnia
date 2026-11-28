@@ -430,8 +430,10 @@ final class UIStatusTests: XCTestCase {
     }
 
     /// A click opens the panel and another closes it; closing releases the
-    /// panel and clears a start error. The click that closed the panel by
-    /// taking key from it must not reopen it.
+    /// panel and clears a start error. A click straight after the panel was
+    /// dismissed from outside (it lost key as the mouse went down on the
+    /// item) is that same click and must not reopen it; after a close by the
+    /// item itself, the next click opens it again.
     @MainActor
     func testTheIconTogglesThePanelAndClosingReleasesIt() {
         _ = NSApplication.shared
@@ -452,9 +454,15 @@ final class UIStatusTests: XCTestCase {
         XCTAssertFalse(panel?.isVisible ?? true)
         XCTAssertNil(controller.model.startError)
 
-        // Straight after a close, the same click does not reopen it.
         controller.iconTapped()
+        XCTAssertNotNil(controller.panel, "a close by the item does not swallow the next click")
+
+        controller.panel?.resignKey()
         XCTAssertNil(controller.panel)
+        controller.iconTapped()
+        XCTAssertNil(controller.panel, "the click that dismissed it does not reopen it")
+        controller.iconTapped()
+        XCTAssertNotNil(controller.panel)
         controller.closePanel()
     }
 
@@ -503,6 +511,107 @@ final class UIStatusTests: XCTestCase {
         XCTAssertTrue(SessionPanelView.endTime(now.addingTimeInterval(86400), now: now, calendar: calendar).hasPrefix("tomorrow, "))
         XCTAssertTrue(SessionPanelView.endTime(now.addingTimeInterval(3 * 86400), now: now, calendar: calendar).contains(", "))
         XCTAssertTrue(SessionPanelView.endTime(now.addingTimeInterval(20 * 86400), now: now, calendar: calendar).contains(", "))
+    }
+
+    /// Return on an empty start field starts the default preset; extending
+    /// has no default. Text that is not a duration, or is past the limit,
+    /// runs nothing.
+    func testTheCustomFieldFallsBackToTheDefaultPreset() {
+        XCTAssertEqual(SessionPanelView.customEntry(text: "", defaultPreset: 4 * 3600, limit: 86400), .run(4 * 3600))
+        XCTAssertEqual(SessionPanelView.customEntry(text: "  ", defaultPreset: nil, limit: 86400), .empty)
+        XCTAssertEqual(SessionPanelView.customEntry(text: "1h30m", defaultPreset: 4 * 3600, limit: 86400), .run(5400))
+        XCTAssertEqual(SessionPanelView.customEntry(text: "2h3x", defaultPreset: 4 * 3600, limit: 86400), .invalid)
+        XCTAssertEqual(SessionPanelView.customEntry(text: "2d", defaultPreset: nil, limit: 86400), .tooLong)
+    }
+
+    /// An extension can add only up to the cap: the session never ends
+    /// more than `maxDuration` from now.
+    func testExtendRoomIsTheDistanceToTheCap() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let session = Session(startedAt: now.addingTimeInterval(-3600), endsAt: now.addingTimeInterval(3600))
+        XCTAssertEqual(SessionPanelView.extendRoom(session: session, now: now, maxDuration: 86400), 86400 - 3600)
+        let atCap = Session(startedAt: now, endsAt: now.addingTimeInterval(86400))
+        XCTAssertEqual(SessionPanelView.extendRoom(session: atCap, now: now, maxDuration: 86400), 0)
+    }
+
+    func testChipsAreSpokenInFullWords() {
+        XCTAssertTrue(SessionPanelView.spokenDuration(15 * 60).contains("15"))
+        XCTAssertFalse(SessionPanelView.spokenDuration(15 * 60).hasSuffix("m"))
+        XCTAssertTrue(SessionPanelView.spokenDuration(3600).contains("1"))
+        XCTAssertNotEqual(SessionPanelView.spokenDuration(3 * 86400), chipLabel(for: 3 * 86400))
+    }
+
+    /// A start refused while the panel is closed badges the status item
+    /// (wider than the bare mark) and keeps the error for the panel; opening
+    /// and closing the panel clears both. The panel is never reopened by
+    /// itself.
+    @MainActor
+    func testARefusalWhileThePanelIsClosedBadgesTheItemUntilThePanelIsSeen() async {
+        _ = NSApplication.shared
+        let h = Harness()
+        defer { h.home.destroy() }
+        let manager = h.makeManager()
+        let controller = StatusItemController(manager: manager, status: PlaceholderStatus(), showSettings: {})
+        func width() -> CGFloat {
+            StatusItemController.makeHostingView(StatusRootView(model: controller.model, manager: manager, onTap: {}, onWidthChange: { _ in })).fittingSize.width
+        }
+        let bare = width()
+        h.backstop.failArm = true
+
+        controller.start(duration: 3600)
+        let deadline = Date().addingTimeInterval(2)
+        while controller.model.startError == nil, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+
+        XCTAssertEqual(controller.model.startError, MenuBarModel.startFailedText)
+        XCTAssertNil(controller.panel, "the panel does not reopen by itself")
+        XCTAssertGreaterThan(width(), bare, "the item carries the warning badge")
+
+        controller.openPanel()
+        XCTAssertEqual(controller.model.startError, MenuBarModel.startFailedText, "the panel shows it")
+        XCTAssertEqual(width(), bare, "no badge while the panel is open")
+        controller.closePanel()
+        XCTAssertNil(controller.model.startError)
+        XCTAssertEqual(width(), bare)
+    }
+
+    /// The click monitor for other apps exists only while the panel is open.
+    @MainActor
+    func testTheOutsideClickMonitorLivesOnlyWhileThePanelIsOpen() {
+        _ = NSApplication.shared
+        let h = Harness()
+        defer { h.home.destroy() }
+        let controller = StatusItemController(manager: h.makeManager(), status: PlaceholderStatus(), showSettings: {})
+        XCTAssertFalse(controller.watchesOutsideClicks)
+        controller.openPanel()
+        XCTAssertTrue(controller.watchesOutsideClicks)
+        controller.closePanel()
+        XCTAssertFalse(controller.watchesOutsideClicks)
+    }
+
+    /// The panel hangs under the item, centred on it, and stays inside the
+    /// screen's visible area at either edge.
+    @MainActor
+    func testThePanelIsPlacedUnderTheItemInsideTheScreen() {
+        _ = NSApplication.shared
+        let panel = SessionPanel(content: NSView())
+        let size = CGSize(width: 320, height: 400)
+        let screen = NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 875)
+        let top = visible.maxY
+
+        panel.place(size: size, under: NSRect(x: visible.midX - 20, y: top, width: 40, height: 24), on: screen)
+        XCTAssertEqual(panel.frame.midX, visible.midX, accuracy: 1)
+        XCTAssertEqual(panel.frame.maxY, top - SessionPanel.gap, accuracy: 0.5)
+
+        panel.place(size: size, under: NSRect(x: visible.maxX - 30, y: top, width: 40, height: 24), on: screen)
+        XCTAssertLessThanOrEqual(panel.frame.maxX, visible.maxX - 8)
+        panel.place(size: size, under: NSRect(x: visible.minX, y: top, width: 40, height: 24), on: screen)
+        XCTAssertGreaterThanOrEqual(panel.frame.minX, visible.minX + 8)
+
+        // Growing keeps the top edge attached to the menu bar.
+        let attached = panel.frame.maxY
+        panel.resize(to: CGSize(width: 320, height: 480))
+        XCTAssertEqual(panel.frame.maxY, attached, accuracy: 0.5)
     }
 
     func testThePanelDrawsTheWarningSignAsAnIcon() {

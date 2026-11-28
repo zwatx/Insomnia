@@ -33,6 +33,10 @@ struct StatusRootView: View {
     /// refused start closes it again.
     private var eyeOpen: Bool { manager.isActive || model.phase == .starting }
 
+    /// A start was refused while the panel was closed: badge the item until
+    /// the panel is opened and shows why.
+    private var showsStartError: Bool { model.startError != nil && !model.panelOpen && !showsCountdown }
+
     private var countdownText: String {
         Self.countdownText(pending: model.pendingCountdown, live: manager.countdownText, phase: model.phase)
     }
@@ -46,6 +50,13 @@ struct StatusRootView: View {
         if !live.isEmpty { return live }
         // A start with no projection; should not happen but keeps the view total.
         return phase == .starting ? MenuBarModel.startingText : ""
+    }
+
+    private var accessibilityLabel: String {
+        if model.phase == .starting { return "Insomnia, starting" }
+        if showsCountdown { return "Insomnia, \(countdownText) left" }
+        if showsStartError { return "Insomnia, the session could not start" }
+        return "Insomnia"
     }
 
     var body: some View {
@@ -65,9 +76,15 @@ struct StatusRootView: View {
                     .animation(Motion.tick(reduceMotion: reduceMotion), value: countdownText)
                     .transition(Motion.countdownTransition(reduceMotion: reduceMotion))
             }
+            if showsStartError {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .transition(Motion.countdownTransition(reduceMotion: reduceMotion))
+            }
         }
         .padding(.leading, 6)
-        .padding(.trailing, showsCountdown ? 8 : 6)
+        .padding(.trailing, showsCountdown || showsStartError ? 8 : 6)
         .frame(height: NSStatusBar.system.thickness)
         .fixedSize()
         .contentShape(Rectangle())
@@ -81,8 +98,10 @@ struct StatusRootView: View {
         // content must sit at its leading edge rather than centred in it.
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.phase == .starting ? "Insomnia, starting" : showsCountdown ? "Insomnia, \(countdownText) left" : "Insomnia")
+        .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Opens the Insomnia panel")
+        // The tap gesture alone is not guaranteed to become VoiceOver's press.
+        .accessibilityAction { onTap() }
     }
 }
