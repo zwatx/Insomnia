@@ -38,8 +38,9 @@ final class StatusMenuWarningTests: XCTestCase {
         XCTAssertEqual(items[0].title, "\u{26A0} \(SessionManager.foreignSleepLine)")
     }
 
-    /// The hotspot password line, the session error and the foreign-sleep
-    /// line can all be up at once. Each keeps its own line, in that order.
+    /// The fallback-network password lines, the session error and the
+    /// foreign-sleep line can all be up at once. Each keeps its own line,
+    /// in that order.
     func testHotspotErrorAndForeignSleepLinesKeepTheirOrder() {
         let items = StatusMenu.items(
             sessionActive: false,
@@ -47,13 +48,14 @@ final class StatusMenuWarningTests: XCTestCase {
             machine: nil,
             actions: nil,
             throttledBrowsers: [],
-            hotspotWarning: HotspotPasswordProblem.unreadable.menuLine,
+            hotspotWarnings: [HotspotPasswordProblem.unreadable.menuLine(for: "Phone"), HotspotPasswordProblem.missing.menuLine(for: "Office")],
             error: "sudo: a password is required",
             foreignSleep: SessionManager.foreignSleepLine
         )
-        XCTAssertEqual(items.map(\.kind), [.warning, .warning, .warning, .separator, .settings, .quit])
-        XCTAssertEqual(items.prefix(3).map(\.title), [
-            HotspotPasswordProblem.unreadable.menuLine,
+        XCTAssertEqual(items.map(\.kind), [.warning, .warning, .warning, .warning, .separator, .settings, .quit])
+        XCTAssertEqual(items.prefix(4).map(\.title), [
+            HotspotPasswordProblem.unreadable.menuLine(for: "Phone"),
+            HotspotPasswordProblem.missing.menuLine(for: "Office"),
             "\u{26A0} sudo: a password is required",
             "\u{26A0} \(SessionManager.foreignSleepLine)",
         ])

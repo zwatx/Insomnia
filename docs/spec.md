@@ -651,12 +651,19 @@ provided by the standalone backstop. Performance effects depend on workload.
 ### 7. Network failover
 
 - `NWPathMonitor` on the Wi-Fi interface. Event-driven.
-- Path unsatisfied for more than 5 s: use CoreWLAN to run an SSID-filtered
-  scan, then join with `associate(to:password:)`. The password is read from
-  the login Keychain (generic-password service `insomnia-hotspot`, account =
-  SSID) and is never placed in process arguments. Retry with backoff (5 s,
-  10 s, 20 s, 30 s, then every 30 s) until the path is satisfied or the
-  session ends.
+- Path unsatisfied for more than 5 s: walk the ranked fallback networks
+  (`Config.hotspots`, best first). For each, read its password, run a
+  CoreWLAN SSID-filtered scan, and join with `associate(to:password:)`; the
+  first network joined ends the retry, and one the scan does not find, or
+  whose join fails, is passed over for the next. Each password is read
+  from the login Keychain (generic-password service `insomnia-hotspot`,
+  account = SSID) and is never placed in process arguments. Retry with
+  backoff (5 s, 10 s, 20 s, 30 s, then every 30 s) until the path is
+  satisfied or the session ends. The list is read again after every
+  Keychain wait, so a network removed meanwhile is neither joined nor
+  reported. A config.json with the earlier single `hotspotSSID` reads it
+  as the first network. An earlier build does not read the list, so going
+  back to one leaves no fallback network configured.
 - The Keychain item is created with an access list naming only the saving
   build (`SecAccessCreate` with the running code as the sole trusted
   application; under ad-hoc signing that is the build's cdhash). Reads run
@@ -665,13 +672,14 @@ provided by the standalone backstop. Performance effects depend on workload.
   the per-query no-UI keys only govern the data protection keychain. An item
   the build may not read fails with `errSecAuthFailed` (another build's item,
   or a locked keychain; the file-based keychain cannot tell them apart), and
-  a missing item with `errSecItemNotFound`. Either skips the join and sets
-  a `HotspotPasswordReport`, the `HotspotPasswordProblem` and the SSID it
-  was read for: a warning line in the right-click menu and a notice under
-  the password field in Settings, both only while that SSID is the one
-  configured, and one notification per outage and hotspot (re-armed on
-  recovery, on stop and when the password is saved). Settings checks the
-  notice again whenever the configured SSID changes. A save in
+  a missing item with `errSecItemNotFound`. Either skips that network and
+  adds a `HotspotPasswordReport`, the `HotspotPasswordProblem` and the SSID
+  it was read for: a warning line in the right-click menu and a status
+  under the network's row in Settings, both only while the network is on
+  the list, in rank order, and one notification per outage and network
+  (re-armed on recovery, on stop and when that network's password is
+  saved). Settings reads each listed network's password again whenever
+  the list changes. A save in
   Settings writes to the keychain that holds the item reads find, which
   need not be the default keychain (a new item goes to the default
   keychain). A locked keychain
@@ -696,51 +704,37 @@ provided by the standalone backstop. Performance effects depend on workload.
   changed in place by the next save; one it cannot read with the keychain
   unlocked is another build's and is deleted, then added again. A refused
   delete of the old item removes the `.replacing` item and keeps the old
-  one. Clearing the password deletes both. Deleting another build's item, and unlocking the keychain
+  one. Removing a network takes it off the list first, then deletes both. Deleting another build's item, and unlocking the keychain
   for a save, need the prompt, which is allowed only there.
   `kSecAttrAccessible` is not set: the file-based keychain drops it, and
   the data protection keychain needs an access-group entitlement.
 - Every keychain call the app makes, the failover's reads and the saves
-  and clears in Settings, runs on one serial dispatch queue
+  and deletes in Settings, runs on one serial dispatch queue
   (`KeychainQueue`), never on the main actor. A save can wait on a
   keychain prompt for as long as the user leaves it open, and the battery
   floor, the deadline timer and End keep running meanwhile; one queue also
-  keeps two calls from setting the process-wide prompt switch at once. The
-  Save button reads "Saving…" until the keychain answers, then "Saved"
-  only while the SSID and password fields hold what the save stored: the
-  save uses the SSID that was in the field when it began, so an SSID typed
-  during the wait has no password yet. A failed save's notice stays under
-  the field even when the failover's report changed during the wait; the
-  recheck that change started reads the keychain behind the save, and its
-  answer is dropped. So is the answer of a load still running when a save
-  or clear begins, so it cannot refill a field the user just cleared. A
-  load fills the field only if the field was empty when it began and
-  nobody has edited it since, not even by typing and deleting it again. A
-  recheck that begins meanwhile (the report changed, or the SSID was
-  edited) sets the notice instead of the load, but does not stop the fill.
+  keeps two calls from setting the process-wide prompt switch at once.
+  Settings runs one save at a time, from the add row or a row's password
+  popover; the add row's fields are locked and its button reads
+  "Adding…" until the keychain answers. A failed save leaves the list as
+  it was and says why under the add row or in the popover. Removing a
+  network takes it off the list at once, then deletes its item; a delete
+  the keychain refuses (another build's item needs the prompt, which the
+  user can decline) is shown under the list, and the item stays.
 - Work that waits on `KeychainQueue` checks again, once the wait is over,
-  everything it acts on, and drops its answer if any of it changed. A
-  load or recheck in Settings whose SSID was edited meanwhile is dropped,
-  since its answer is about the old SSID's item, and the SSID configured
-  now is read instead, so the field is not left empty with no notice.
-  That read is a peek: the SSID a later save moves the password from
-  stays the one the window loaded, as after any SSID edit. A save writes
-  the item for the SSID configured when it began and removes the item of
-  the SSID the window loaded, if that SSID was edited since, and returns
-  both. It clears the failover's report and re-arms its notification
-  unless the report is about the SSID configured when it answers and the
-  save touched neither of that SSID's items. A save that stored for an
-  SSID edited away meanwhile then checks the notice for the SSID
-  configured now. A failover join whose read waited behind a
-  save does nothing if the session has ended, Wi-Fi has come back, or the
-  configured SSID has changed: no join and no warning, so the
-  notification stays armed. After a recovery or stop it schedules no
-  retry either; after an SSID change the retry stays, and the next tick
-  reads the SSID configured then. Inside a save, the unlock prompt is
-  followed by a fresh read of the item and its keychain.
+  everything it acts on, and drops its answer if any of it changed.
+  Networks are added in Settings with their password: the password is
+  saved first, and the network joins the list only once the save
+  answered. A failover join whose read waited behind a save does nothing
+  if the session has ended or Wi-Fi has come back: no join, no lower-ranked
+  network tried, and no warning, so the notification stays armed, and no
+  retry is scheduled. A network removed from the list meanwhile is neither
+  joined nor reported, and the next network is still tried. Inside a
+  save, the unlock prompt is followed by a fresh read of the item and its
+  keychain.
 - macOS 26 requires Location Services permission before CoreWLAN exposes SSIDs
   or returns results for an SSID-filtered scan. Insomnia requests when-in-use
-  access when the hotspot is saved or a configured session starts, never at
+  access when a fallback network is added or a configured session starts, never at
   launch. Mac apps have no when-in-use state: a grant settles on
   `authorizedAlways`, and System Settings records it as Location Services
   access for Insomnia (the Settings window says so next to the Location
@@ -1075,7 +1069,7 @@ older build is tightened when the app reads it:
   and the new defaults and shows no notice.
 - agent list (bundle ids), turn App Nap off for them on/off (default off)
 - `lowPowerFloor`, `endFloor`, thermal rules on/off
-- hotspot SSID (password entered once, stored in Keychain), `nudgeThreshold`
+- ranked fallback networks (each password entered once, stored in Keychain), `nudgeThreshold`
 - tmux targets, `tmuxNudgePressesEnter` (default off)
 - launch at login (`SMAppService.mainApp`). macOS ties the login item to
   the bundle's signature and location, and `install.sh` ad-hoc signs a
@@ -1338,7 +1332,7 @@ that any case passed; record results in the release validation record.
 8. **Chrome occlusion.** Lid closed, Playwright attached to headed Chrome:
    read `document.visibilityState` and measure `setInterval` drift. Repeat with
    both flags. Decide whether feature 5's browser section stays.
-9. **Handoff and Location.** Save a hotspot for the first time and confirm the
+9. **Handoff and Location.** Add a fallback network for the first time and confirm the
    Location permission prompt appears. After granting, confirm the status menu
    shows the SSID. Turn off the router or walk away, watch `handoffs.log`, and
    confirm the hotspot join works within ~10 s and a Claude Code turn in flight

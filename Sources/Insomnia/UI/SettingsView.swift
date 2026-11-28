@@ -22,9 +22,19 @@ struct SettingsView: View {
     @State private var newFreezeBundle = ""
     @State private var newAgentBundle = ""
     @State private var newTmuxTarget = ""
-    /// The password field, saving, what was saved, and the notice under
-    /// the field.
-    @State private var hotspot = HotspotPasswordField()
+    /// What each fallback network's saved password looks like, by SSID.
+    @State private var hotspotStates: [String: HotspotPasswordState] = [:]
+    @State private var newHotspotSSID = ""
+    @State private var newHotspotPassword = ""
+    /// The save waiting on the keychain, which may be showing a dialog:
+    /// the add row's (`""`) or a row's password popover's (its SSID). One
+    /// at a time.
+    @State private var savingHotspot: String?
+    @State private var hotspotError: String?
+    /// The network whose password popover is open, and what is typed in it.
+    @State private var passwordEditor: String?
+    @State private var editorPassword = ""
+    @State private var editorError: String?
     /// Names of the apps the automatic lid-close scope would freeze right
     /// now (the freeze list excluded); refreshed on appear and toggle.
     @State private var wouldFreeze: [String] = []
@@ -57,12 +67,8 @@ struct SettingsView: View {
             form { powerSection }
         case .network:
             form { networkSection }
-                .onAppear(perform: loadPassword)
-                // The failover may find the saved password unreadable while
-                // the window is open, and an SSID edit makes the notice about
-                // another hotspot's item: the notice follows both.
-                .onChange(of: manager.services?.status.hotspotPasswordReport) { recheckPassword() }
-                .onChange(of: HotspotSSID.normalized(manager.config.hotspotSSID)) { recheckPassword() }
+                .onAppear(perform: refreshHotspotStates)
+                .onChange(of: manager.config.rankedHotspots) { refreshHotspotStates() }
         }
     }
 
@@ -392,16 +398,35 @@ struct SettingsView: View {
     private var networkSection: some View {
         Group {
             Section {
-                TextField("Hotspot SSID", text: bind(\.hotspotSSID))
+                let ranked = manager.config.rankedHotspots
+                if ranked.isEmpty {
+                    Text("No networks yet")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(Array(ranked.enumerated()), id: \.element) { index, ssid in
+                    hotspotRow(ssid, rank: index, count: ranked.count)
+                }
                 HStack {
-                    SecureField("Password", text: Binding(get: { hotspot.password }, set: { hotspot.edit($0) }))
-                        .onSubmit(savePassword)
-                    Button(hotspot.buttonTitle(ssid: manager.config.hotspotSSID), action: savePassword)
-                        .disabled(hotspot.password.isEmpty || hotspot.saving)
+                    TextField("Network name", text: $newHotspotSSID, prompt: Text("Network name"))
+                        .labelsHidden()
+                        .onChange(of: newHotspotSSID) { hotspotError = nil }
+                        .disabled(savingHotspot == "")
+                    SecureField("Password", text: $newHotspotPassword, prompt: Text("Password"))
+                        .labelsHidden()
+                        .onSubmit(addHotspot)
+                        .disabled(savingHotspot == "")
+                    Button(savingHotspot == "" ? "Adding\u{2026}" : "Add", action: addHotspot)
+                        .disabled(!canAddHotspot)
                 }
-                if let notice = hotspot.notice {
-                    Text(notice).font(.caption).foregroundStyle(.orange)
+                if let hotspotError {
+                    Text(hotspotError).font(.caption).foregroundStyle(.red)
                 }
+            } header: {
+                Text("Fallback networks")
+            } footer: {
+                Text("When Wi-Fi drops during a session, Insomnia tries these in order and joins the first one in range. Passwords are kept in the login keychain, readable without a prompt only by the build of Insomnia that saved them; after a reinstall, set them again.")
+            }
+            Section {
                 // macOS has no when-in-use grant for Mac apps: the grant is
                 // recorded as Location Services access for Insomnia.
                 LabeledContent {
@@ -415,12 +440,8 @@ struct SettingsView: View {
                     }
                 } label: {
                     Text("Location access")
-                    Text("macOS records this as Location Services access for Insomnia. It is used only to read Wi-Fi network names and find the hotspot; Insomnia never requests your location.")
+                    Text("macOS records this as Location Services access for Insomnia. It is used only to read Wi-Fi network names and find these networks; Insomnia never requests your location.")
                 }
-            } header: {
-                Text("Hotspot failover")
-            } footer: {
-                Text("The password is kept in the login keychain, readable without a prompt only by the build of Insomnia that saved it. After a reinstall, enter it again.")
             }
             Section {
                 Stepper(value: nudgeSeconds, in: 10...900, step: 10) {
@@ -472,152 +493,208 @@ struct SettingsView: View {
         )
     }
 
-    /// Fills the field when the window appears (`loadForField`).
-    private func loadPassword() {
-        let request = hotspot.startLoad(ssid: manager.config.hotspotSSID)
+    // MARK: Fallback networks
+
+    /// One ranked network: its rank, name and password state, and the
+    /// buttons to set its password, move it and remove it.
+    private func hotspotRow(_ ssid: String, rank: Int, count: Int) -> some View {
+        let state = Self.passwordState(
+            checked: hotspotStates[ssid],
+            reported: manager.services?.status.hotspotPasswordReports.first { $0.ssid == ssid }?.problem
+        )
+        return HStack(spacing: 10) {
+            Text("\(rank + 1)")
+                .font(.callout)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 14)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(ssid)
+                Text(state.text)
+                    .font(.caption)
+                    .foregroundStyle(state.isProblem ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            }
+            Spacer()
+            iconButton("key", help: "Set password") {
+                editorPassword = ""
+                editorError = nil
+                passwordEditor = ssid
+            }
+            .popover(isPresented: Binding(get: { passwordEditor == ssid }, set: { if !$0 { passwordEditor = nil } })) {
+                passwordPopover(for: ssid)
+            }
+            iconButton("chevron.up", help: "Move up") { moveHotspot(ssid, by: -1) }
+                .disabled(rank == 0)
+            iconButton("chevron.down", help: "Move down") { moveHotspot(ssid, by: 1) }
+                .disabled(rank == count - 1)
+            removeButton { removeHotspot(ssid) }
+        }
+    }
+
+    private func passwordPopover(for ssid: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Password for \u{201C}\(ssid)\u{201D}")
+                .font(.headline)
+            SecureField("Password", text: $editorPassword)
+                .frame(width: 240)
+                .onSubmit { savePassword(for: ssid) }
+            if let editorError {
+                Text(editorError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(width: 240, alignment: .leading)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { passwordEditor = nil }
+                    .keyboardShortcut(.cancelAction)
+                Button(savingHotspot == ssid ? "Saving\u{2026}" : "Save") { savePassword(for: ssid) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(editorPassword.isEmpty || savingHotspot != nil)
+            }
+        }
+        .padding(14)
+    }
+
+    private func iconButton(_ symbol: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .foregroundStyle(.secondary)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private var canAddHotspot: Bool {
+        !HotspotSSID.normalized(newHotspotSSID).isEmpty && !newHotspotPassword.isEmpty && savingHotspot == nil
+    }
+
+    /// Saves the typed password, then puts the network last on the list.
+    /// Nothing joins the list until its password is in the keychain.
+    private func addHotspot() {
+        let ssid = HotspotSSID.normalized(newHotspotSSID)
+        let password = newHotspotPassword
+        guard canAddHotspot else { return }
+        guard !manager.config.rankedHotspots.contains(ssid) else {
+            hotspotError = "\u{201C}\(ssid)\u{201D} is already on the list. Use its key button to change the password."
+            return
+        }
+        savingHotspot = ""
+        hotspotError = nil
+        locationPermission.requestWhenInUse()
         Task {
-            await Self.loadForField(request, secrets: secrets) {
-                hotspot.finishRead($0, ssid: manager.config.hotspotSSID, password: $1.password, notice: $1.notice)
+            let failure = await Self.storePassword(password, for: ssid, in: secrets)
+            savingHotspot = nil
+            if let failure {
+                hotspotError = failure
+                return
+            }
+            update { config in
+                let ranked = config.rankedHotspots
+                if !ranked.contains(ssid) { config.hotspots = ranked + [ssid] }
+            }
+            hotspotStates[ssid] = .saved
+            manager.services?.hotspotPasswordChanged(ssid: ssid)
+            newHotspotSSID = ""
+            newHotspotPassword = ""
+        }
+    }
+
+    private func savePassword(for ssid: String) {
+        let password = editorPassword
+        guard !password.isEmpty, savingHotspot == nil else { return }
+        savingHotspot = ssid
+        editorError = nil
+        Task {
+            let failure = await Self.storePassword(password, for: ssid, in: secrets)
+            savingHotspot = nil
+            if let failure {
+                if passwordEditor == ssid { editorError = failure }
+                return
+            }
+            // Removed while the save waited: it has no row to update.
+            guard manager.config.rankedHotspots.contains(ssid) else { return }
+            hotspotStates[ssid] = .saved
+            manager.services?.hotspotPasswordChanged(ssid: ssid)
+            if passwordEditor == ssid { passwordEditor = nil }
+        }
+    }
+
+    private func moveHotspot(_ ssid: String, by offset: Int) {
+        update { config in
+            var ranked = config.rankedHotspots
+            guard let from = ranked.firstIndex(of: ssid) else { return }
+            let to = from + offset
+            guard ranked.indices.contains(to) else { return }
+            ranked.swapAt(from, to)
+            config.hotspots = ranked
+        }
+    }
+
+    /// Takes the network off the list, then deletes its saved password.
+    /// The failover reads the list before each join, so it stops trying
+    /// the network at once.
+    private func removeHotspot(_ ssid: String) {
+        if passwordEditor == ssid { passwordEditor = nil }
+        update { $0.hotspots = $0.rankedHotspots.filter { $0 != ssid } }
+        hotspotStates[ssid] = nil
+        manager.services?.hotspotPasswordChanged(ssid: ssid)
+        Task {
+            do {
+                try await secrets.delete(ssid)
+            } catch {
+                Log.error("could not delete a removed fallback network's password: \(error.localizedDescription)")
+                hotspotError = "\u{201C}\(ssid)\u{201D} was removed, but its saved password could not be deleted from the login keychain: \(error.localizedDescription)"
             }
         }
     }
 
-    /// Reads the notice again for the hotspot configured now, without a
-    /// prompt and without touching the field.
-    private func recheckPassword() {
-        recheckPassword(hotspot.startRead(ssid: manager.config.hotspotSSID))
-    }
-
-    private func recheckPassword(_ request: HotspotPasswordField.Read) {
-        Task {
-            await Self.readForField(
-                request,
-                first: { await recheckedNotice() },
-                again: { await recheckedNotice() },
-                finish: { hotspot.finishRead($0, ssid: manager.config.hotspotSSID, password: $1.password, notice: $1.notice) }
-            )
+    /// Reads each listed network's password without a prompt, for the
+    /// state under its name.
+    private func refreshHotspotStates() {
+        let ranked = manager.config.rankedHotspots
+        hotspotStates = hotspotStates.filter { ranked.contains($0.key) }
+        for ssid in ranked {
+            Task {
+                let state = await Self.checkedState { try await secrets.peek(ssid) }
+                guard manager.config.rankedHotspots.contains(ssid) else { return }
+                hotspotStates[ssid] = state
+            }
         }
     }
 
-    private func recheckedNotice() async -> (password: String, notice: String?) {
-        let notice = await Self.hotspotNotice(
-            reported: manager.services?.status.hotspotPasswordReport,
-            ssid: manager.config.hotspotSSID,
-            reread: secrets.peek
-        )
-        return ("", notice)
-    }
-
-    /// Loads the saved password into the field, without a keychain prompt.
-    /// An item this build may not read leaves the field empty and says
-    /// why, so the user re-enters it; saving then replaces the item (see
-    /// `KeychainStore`). The read can wait behind a save, so a field
-    /// edited meanwhile is kept, even one typed in and emptied again, and
-    /// a password read for an SSID edited away meanwhile is not shown: the
-    /// SSID configured now is read instead. That read is a peek: the
-    /// account a later save moves the password from stays the one the
-    /// window loaded, as it does for any SSID edit, so the old SSID's item
-    /// is still removed.
-    static func loadForField(
-        _ request: HotspotPasswordField.Read,
-        secrets: any HotspotSecretStore,
-        finish: @MainActor (HotspotPasswordField.Read, (password: String, notice: String?)) -> HotspotPasswordField.ReadAnswer
-    ) async {
-        await readForField(
-            request,
-            first: { await loadedPassword(secrets.load) },
-            again: { await loadedPassword(secrets.peek) },
-            finish: finish
-        )
-    }
-
-    /// Runs a load or recheck for the field: `first` reads, and `finish`
-    /// takes the answer. While the SSID was edited during the read,
-    /// `finish` drops the answer, and `again` reads the SSID configured
-    /// now, until an answer is used or dropped.
-    static func readForField(
-        _ request: HotspotPasswordField.Read,
-        first: @MainActor () async -> (password: String, notice: String?),
-        again: @MainActor () async -> (password: String, notice: String?),
-        finish: @MainActor (HotspotPasswordField.Read, (password: String, notice: String?)) -> HotspotPasswordField.ReadAnswer
-    ) async {
-        var answer = await first()
-        var request = request
-        while case let .readAgain(next) = finish(request, answer) {
-            request = next
-            answer = await again()
-        }
-    }
-
-    /// A prompt-free load: the password for the field, or an empty field
-    /// and a notice saying why it cannot be shown.
-    static func loadedPassword(_ load: () async throws -> String?) async -> (password: String, notice: String?) {
+    /// What a prompt-free read of a saved password says about it.
+    static func checkedState(_ read: () async throws -> String?) async -> HotspotPasswordState {
         do {
-            return (try await load() ?? "", nil)
+            return try await read() == nil ? .problem(.missing) : .saved
         } catch let error as KeychainError {
-            return ("", error.problem.settingsNotice)
+            return .problem(error.problem)
         } catch {
-            return ("", HotspotPasswordProblem.error(error.localizedDescription).settingsNotice)
+            return .problem(.error(error.localizedDescription))
         }
     }
 
-    /// The notice under the password field for the hotspot `ssid`
-    /// configured now. A problem the failover reports about that hotspot
-    /// shows as it is. A report about another SSID, one edited away since,
-    /// does not apply, and a cleared report is not taken as "readable": it
-    /// also clears when the session ends. Then the keychain is read again,
-    /// without a prompt, and the notice says what that read finds. The
-    /// field is left as the user has it, and the reread is a peek: a load
-    /// would make an SSID typed since then the account a save moves the
-    /// password from, and the old SSID's item would stay behind.
-    static func hotspotNotice(reported: HotspotPasswordReport?, ssid: String, reread: () async throws -> String?) async -> String? {
-        if let problem = reported?.problem(for: ssid) { return problem.settingsNotice }
-        return await loadedPassword(reread).notice
+    /// The state a row shows. A problem the failover hit this session wins
+    /// over the window's own read, which may have been before it.
+    static func passwordState(checked: HotspotPasswordState?, reported: HotspotPasswordProblem?) -> HotspotPasswordState {
+        if let reported { return .problem(reported) }
+        return checked ?? .checking
     }
 
-    /// Saves, or clears for an empty field. The button shows "Saving..."
-    /// until the keychain answers; one save at a time.
-    private func savePassword() {
-        guard hotspot.startSave() else { return }
-        if !HotspotSSID.normalized(manager.config.hotspotSSID).isEmpty {
-            locationPermission.requestWhenInUse()
-        }
-        let password = hotspot.password
-        Task {
-            let outcome = await Self.storePassword(password, in: secrets)
-            let recheck = hotspot.finishSave(outcome, ssid: manager.config.hotspotSSID)
-            // The failover's report first, so the recheck reads it as the
-            // save left it.
-            Self.passwordStored(outcome, configuredSSID: manager.config.hotspotSSID, services: manager.services)
-            if let recheck { recheckPassword(recheck) }
-        }
-    }
-
-    /// A save or clear answered. The failover's report goes, and the next
-    /// outage notifies afresh, unless the report is about the hotspot
-    /// configured now and the save neither stored for it nor removed its
-    /// item (`HotspotPasswordReport.stands`).
-    static func passwordStored(_ outcome: HotspotStoreOutcome, configuredSSID: String, services: AppServices?) {
-        guard case let .stored(stored) = outcome else { return }
-        services?.hotspotPasswordChanged(stored.change, configuredSSID: configuredSSID)
-    }
-
-    /// Saves `password`, or clears the saved one when it is empty, and
-    /// returns what was stored under which SSID and which loaded account
-    /// it removed, or the notice for a failure. The store does the keychain work on `KeychainQueue`, so a
-    /// save waiting on a keychain dialog waits there while the main actor
-    /// (the battery floor, the deadline timer, End) carries on.
-    static func storePassword(_ password: String, in secrets: any HotspotSecretStore) async -> HotspotStoreOutcome {
+    /// Saves `password` for `ssid`; nil, or the notice saying why not. The
+    /// store does the keychain work on `KeychainQueue`, so a save waiting on
+    /// a keychain dialog waits there while the main actor (the battery
+    /// floor, the deadline timer, End) carries on.
+    static func storePassword(_ password: String, for ssid: String, in secrets: any HotspotSecretStore) async -> String? {
         do {
-            let change = if password.isEmpty {
-                try await secrets.delete()
-            } else {
-                try await secrets.save(password)
-            }
-            return .stored(.init(ssid: change.ssid, password: password, removed: change.removed))
+            try await secrets.save(password, for: ssid)
+            return nil
         } catch {
-            Log.error("could not save hotspot password: \(error.localizedDescription)")
-            return .failed(notice: "Could not save the hotspot password: \(error.localizedDescription)")
+            Log.error("could not save a fallback network's password: \(error.localizedDescription)")
+            return "Could not save the password: \(error.localizedDescription)"
         }
     }
 
@@ -691,6 +768,26 @@ struct SettingsView: View {
         .buttonStyle(.plain)
         .help("Remove")
         .accessibilityLabel("Remove")
+    }
+}
+
+/// What Settings shows under a fallback network's name.
+enum HotspotPasswordState: Equatable, Sendable {
+    case checking
+    case saved
+    case problem(HotspotPasswordProblem)
+
+    var text: String {
+        switch self {
+        case .checking: "Checking\u{2026}"
+        case .saved: "Password saved"
+        case let .problem(problem): problem.settingsStatus
+        }
+    }
+
+    var isProblem: Bool {
+        if case .problem = self { return true }
+        return false
     }
 }
 

@@ -154,20 +154,22 @@ struct KeychainError: Error, LocalizedError, Sendable {
     }
 }
 
-/// The configured hotspot SSID as the keychain account: what the failover
-/// joins and Settings saves under. One rule for both, so a check that the
-/// SSID is still the same after a keychain wait compares like with like.
+/// A fallback network's SSID as the keychain account: what the failover
+/// joins and Settings saves under. One rule for both, so a check that a
+/// network is still configured after a keychain wait compares like with
+/// like.
 enum HotspotSSID {
     static func normalized(_ configured: String) -> String {
         configured.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
-/// Why the failover has no hotspot password to join with. Shown in the
-/// menu, in Settings and in one notification per outage; the join is never
-/// skipped without one of these being surfaced.
+/// Why the failover has no password to join a fallback network with.
+/// Shown in the menu, in Settings and in one notification per outage and
+/// network; a network is never skipped without one of these being
+/// surfaced.
 enum HotspotPasswordProblem: Equatable, Sendable {
-    /// No keychain item for the configured SSID.
+    /// No keychain item for the network.
     case missing
     /// The item exists but this build of Insomnia may not read it without a
     /// keychain prompt: it was saved by another build (an ad-hoc signature
@@ -176,85 +178,50 @@ enum HotspotPasswordProblem: Equatable, Sendable {
     /// Any other keychain failure.
     case error(String)
 
-    /// One sentence for the notification body and the Settings notice.
-    var explanation: String {
+    /// One sentence for the notification body.
+    func explanation(for ssid: String) -> String {
         switch self {
         case .missing:
-            "No hotspot password is saved. Enter it in Settings."
+            "No password is saved for \u{201C}\(ssid)\u{201D}. Enter it in Settings."
         case .unreadable:
-            "This build of Insomnia can't read the saved hotspot password (it was saved by another build, or the login keychain is locked). Enter it again in Settings."
+            "This build of Insomnia can't read the saved password for \u{201C}\(ssid)\u{201D} (it was saved by another build, or the login keychain is locked). Enter it again in Settings."
         case let .error(message):
-            "The hotspot password can't be read: \(message)"
+            "The password for \u{201C}\(ssid)\u{201D} can't be read: \(message)"
         }
     }
 
     /// The right-click menu's warning line.
-    var menuLine: String {
+    func menuLine(for ssid: String) -> String {
         switch self {
         case .missing:
-            "\u{26A0} Hotspot password not saved: enter it in Settings"
+            "\u{26A0} No password saved for \u{201C}\(ssid)\u{201D}: enter it in Settings"
         case .unreadable:
-            "\u{26A0} Hotspot password unreadable by this build: enter it again in Settings"
+            "\u{26A0} Password for \u{201C}\(ssid)\u{201D} unreadable by this build: enter it again in Settings"
         case let .error(message):
-            "\u{26A0} Hotspot password unreadable: \(message)"
+            "\u{26A0} Password for \u{201C}\(ssid)\u{201D} unreadable: \(message)"
         }
     }
 
-    /// Under the password field in Settings. A missing item needs no notice
-    /// there: the field is empty.
-    var settingsNotice: String? {
+    /// The status under the network's row in Settings.
+    var settingsStatus: String {
         switch self {
         case .missing:
-            nil
+            "No password saved"
         case .unreadable:
-            "This build of Insomnia can't read the saved password: it was saved by another build, or the login keychain is locked. Enter it again and save. macOS may ask you to allow Insomnia to replace the old item."
+            "This build can't read the saved password: it was saved by another build, or the login keychain is locked. Set it again; macOS may ask you to allow Insomnia to replace the old item."
         case let .error(message):
             "The saved password can't be read: \(message)"
         }
     }
 }
 
-/// A problem the failover reported, with the hotspot SSID it read for.
-/// The menu and Settings show it only while that hotspot is the one
-/// configured: after an SSID edit it is about an item no join reads.
+/// A problem the failover reported, with the network it read for. The
+/// menu and Settings show it only while that network is still on the list.
 struct HotspotPasswordReport: Equatable, Sendable {
     let ssid: String
     let problem: HotspotPasswordProblem
 
-    /// The problem, if this report is about `configuredSSID`.
-    func problem(for configuredSSID: String) -> HotspotPasswordProblem? {
-        ssid == HotspotSSID.normalized(configuredSSID) ? problem : nil
-    }
-
-    /// Whether the report still stands after a save or clear in Settings
-    /// made `change`. A report about either item the save wrote or removed
-    /// is out of date. The one report that stands is about the hotspot
-    /// configured now, when the save touched neither of its items: it
-    /// stored for an SSID edited away while it waited, and the window had
-    /// not loaded the configured one.
-    func stands(after change: HotspotPasswordChange, configuredSSID: String) -> Bool {
-        let configured = HotspotSSID.normalized(configuredSSID)
-        return ssid == configured && !change.touches(configured)
-    }
-}
-
-/// The keychain items a save or clear in Settings changed: the one it
-/// stored or cleared for `ssid`, read when it began, and the one it
-/// removed for `removed`, the SSID the window had loaded, when the SSID
-/// was edited since the load.
-struct HotspotPasswordChange: Equatable, Sendable {
-    let ssid: String
-    let removed: String?
-
-    init(ssid: String, removed: String? = nil) {
-        self.ssid = ssid
-        self.removed = removed
-    }
-
-    /// Whether the save wrote or removed the item for `ssid`.
-    func touches(_ ssid: String) -> Bool {
-        ssid == self.ssid || ssid == removed
-    }
+    var menuLine: String { problem.menuLine(for: ssid) }
 }
 
 /// The file-based keychain calls this store needs that the SDK marks
@@ -754,24 +721,23 @@ final class NetworkFailover {
 
     /// Called after every recovery with the gap length.
     var onRecovered: ((TimeInterval) -> Void)?
-    /// Called when the password report changes: set when a join is skipped
-    /// for want of a readable password, nil once a read succeeds or the
-    /// password is saved again.
-    var onPasswordReport: ((HotspotPasswordReport?) -> Void)?
+    /// Called when the password reports change: a network is added when it
+    /// is skipped for want of a readable password, and goes once a read
+    /// succeeds, its password is saved again, or it leaves the list.
+    var onPasswordReports: (([HotspotPasswordReport]) -> Void)?
 
     private(set) var machine = FailoverMachine()
     private(set) var wifiInterface: String?
     private(set) var lastGap: TimeInterval?
-    /// Why the last join was skipped before the join itself, if it was,
-    /// and for which hotspot.
-    private(set) var passwordReport: HotspotPasswordReport? {
-        didSet { if passwordReport != oldValue { onPasswordReport?(passwordReport) } }
+    /// The networks the last joins skipped for want of a password, in
+    /// rank order, with why.
+    private(set) var passwordReports: [HotspotPasswordReport] = [] {
+        didSet { if passwordReports != oldValue { onPasswordReports?(passwordReports) } }
     }
-    /// The hotspots whose skipped join this outage has notified, so the
-    /// retries (every 5 to 30 s) do not repeat it. A hotspot configured
-    /// during the outage is notified for itself. Cleared on recovery, so
-    /// the next outage is notified again, and on stop and on a saved
-    /// password.
+    /// The networks whose skipped join this outage has notified, so the
+    /// retries (every 5 to 30 s) do not repeat it. Cleared on recovery, so
+    /// the next outage is notified again, and on stop; a network's entry
+    /// goes when its password is saved.
     private var notifiedThisOutage: Set<String> = []
 
     private let paths: Paths
@@ -851,20 +817,18 @@ final class NetworkFailover {
         epoch += 1
         outage += 1
         machine = FailoverMachine()
-        // The session is over: the menu line about the password goes with it.
-        passwordReport = nil
+        // The session is over: the menu lines about passwords go with it.
+        passwordReports = []
         notifiedThisOutage = []
     }
 
-    /// Settings saved or cleared the password and made `change`: forget
-    /// the report unless it still stands (`HotspotPasswordReport.stands`),
-    /// so the menu line goes, and forget the notifications of every other
-    /// hotspot, so a problem that comes back is notified afresh.
-    func passwordChanged(_ change: HotspotPasswordChange, configuredSSID: String) {
-        if passwordReport?.stands(after: change, configuredSSID: configuredSSID) != true {
-            passwordReport = nil
-        }
-        notifiedThisOutage = notifiedThisOutage.filter { $0 == passwordReport?.ssid }
+    /// Settings saved, cleared or removed the password for `ssid`: forget
+    /// its report, so the menu line goes, and its notification, so a
+    /// problem that comes back is notified afresh.
+    func passwordChanged(ssid: String) {
+        let ssid = HotspotSSID.normalized(ssid)
+        passwordReports.removeAll { $0.ssid == ssid }
+        notifiedThisOutage.remove(ssid)
     }
 
     /// Current SSID via `networksetup -getairportnetwork`; nil when unknown.
@@ -991,78 +955,94 @@ final class NetworkFailover {
         generation += 1
     }
 
+    /// One retry: try the fallback networks best first and stop at the
+    /// first one joined. A network with no readable password is skipped
+    /// and reported; one the scan does not find, or that refuses the
+    /// join, is passed over for the next.
     func joinHotspot() async {
-        let config = configProvider()
-        let ssid = HotspotSSID.normalized(config.hotspotSSID)
-        guard !ssid.isEmpty else {
-            Log.info("hotspot join skipped: no hotspotSSID configured")
+        let ranked = configProvider().rankedHotspots
+        guard !ranked.isEmpty else {
+            Log.info("hotspot join skipped: no fallback network configured")
             return
         }
         guard let iface = wifiInterface else {
             Log.error("hotspot join skipped: no Wi-Fi interface")
             return
         }
-        // Off the main actor, behind any save Settings has running, which
-        // may be waiting on a keychain dialog. Everything the join depends
-        // on is checked again after the wait: the session, the outage and
-        // the configured SSID.
         let epoch = self.epoch
         let outage = self.outage
-        let keychain = self.keychain
-        let read: Result<String?, any Error>
-        do {
-            read = .success(try await keychainQueue.run { try keychain.get(service: KeychainStore.service, account: ssid) })
-        } catch {
-            read = .failure(error)
-        }
-        guard !Task.isCancelled, self.epoch == epoch else {
-            Log.info("hotspot join dropped: the session ended during the keychain read")
-            return
-        }
-        guard self.outage == outage else {
-            Log.info("hotspot join dropped: Wi-Fi recovered during the keychain read")
-            return
-        }
-        // Settings may have changed the hotspot meanwhile. The answer, a
-        // password or a problem, is about the old one; the retry timer
-        // stays, and the next tick reads the hotspot configured then.
-        guard HotspotSSID.normalized(configProvider().hotspotSSID) == ssid else {
-            Log.info("hotspot join dropped: the hotspot SSID changed during the keychain read")
-            return
-        }
-        let password: String
-        switch read {
-        case let .success(p?):
-            password = p
-            passwordReport = nil
-        case .success(nil):
-            report(.missing, for: ssid)
-            return
-        case let .failure(error as KeychainError):
-            report(error.problem, for: ssid)
-            return
-        case let .failure(error):
-            report(.error(error.localizedDescription), for: ssid)
-            return
-        }
-        Log.info("joining hotspot \(ssid) on \(iface) (attempt \(machine.joins))")
-        do {
-            let joined = try await hotspotJoiner.join(ssid: ssid, password: password, interfaceName: iface)
-            if !joined {
-                Log.error("CoreWLAN scan found no network for hotspot \(ssid); retrying with backoff")
+        for (rank, ssid) in ranked.enumerated() {
+            // Off the main actor, behind any save Settings has running,
+            // which may be waiting on a keychain dialog. Everything the
+            // join depends on is checked again after the wait: the
+            // session, the outage and the list.
+            let keychain = self.keychain
+            let read: Result<String?, any Error>
+            do {
+                read = .success(try await keychainQueue.run { try keychain.get(service: KeychainStore.service, account: ssid) })
+            } catch {
+                read = .failure(error)
             }
-        } catch {
-            Log.error("CoreWLAN hotspot join failed: \(error.localizedDescription)")
+            guard !Task.isCancelled, self.epoch == epoch else {
+                Log.info("hotspot join dropped: the session ended during the keychain read")
+                return
+            }
+            guard self.outage == outage else {
+                Log.info("hotspot join dropped: Wi-Fi recovered during the keychain read")
+                return
+            }
+            // Settings may have removed the network meanwhile; the answer
+            // is about a network no longer on the list.
+            guard configProvider().rankedHotspots.contains(ssid) else {
+                Log.info("fallback network \(rank + 1) dropped: it left the list during the keychain read")
+                continue
+            }
+            let password: String
+            switch read {
+            case let .success(p?):
+                password = p
+                clearReport(for: ssid)
+            case .success(nil):
+                report(.missing, for: ssid, rank: rank)
+                continue
+            case let .failure(error as KeychainError):
+                report(error.problem, for: ssid, rank: rank)
+                continue
+            case let .failure(error):
+                report(.error(error.localizedDescription), for: ssid, rank: rank)
+                continue
+            }
+            Log.info("joining fallback network \(rank + 1) of \(ranked.count) on \(iface) (attempt \(machine.joins))")
+            do {
+                if try await hotspotJoiner.join(ssid: ssid, password: password, interfaceName: iface) {
+                    return
+                }
+                Log.error("CoreWLAN scan found no network for fallback \(rank + 1)")
+            } catch {
+                Log.error("CoreWLAN join of fallback \(rank + 1) failed: \(error.localizedDescription)")
+            }
+            guard !Task.isCancelled, self.epoch == epoch, self.outage == outage else { return }
         }
+        Log.info("no fallback network joined; retrying with backoff")
     }
 
-    /// The join is skipped: log it, show it in the menu, and notify once per
-    /// outage and hotspot. The log line names the problem, not the SSID.
-    private func report(_ problem: HotspotPasswordProblem, for ssid: String) {
-        Log.error("hotspot join skipped: \(problem.explanation)")
-        passwordReport = HotspotPasswordReport(ssid: ssid, problem: problem)
+    /// A network is skipped: log it, show it in the menu, and notify once
+    /// per outage and network. The log line names the rank, not the SSID.
+    private func report(_ problem: HotspotPasswordProblem, for ssid: String, rank: Int) {
+        Log.error("fallback network \(rank + 1) skipped: \(problem.explanation(for: "network \(rank + 1)"))")
+        let entry = HotspotPasswordReport(ssid: ssid, problem: problem)
+        var reports = passwordReports.filter { $0.ssid != ssid }
+        reports.append(entry)
+        let order = configProvider().rankedHotspots
+        passwordReports = reports
+            .filter { order.contains($0.ssid) }
+            .sorted { (order.firstIndex(of: $0.ssid) ?? .max) < (order.firstIndex(of: $1.ssid) ?? .max) }
         guard notifiedThisOutage.insert(ssid).inserted else { return }
-        notifier.post(title: "Hotspot not joined", body: problem.explanation)
+        notifier.post(title: "Fallback network skipped", body: problem.explanation(for: ssid))
+    }
+
+    private func clearReport(for ssid: String) {
+        passwordReports.removeAll { $0.ssid == ssid }
     }
 
     private func recovered(start: Date, gap: TimeInterval) async {

@@ -71,11 +71,20 @@ private final class GatedJoiner: HotspotJoining, @unchecked Sendable {
     let gate = AsyncGate()
     private let lock = NSLock()
     private var _calls = 0
+    private var _ssids: [String] = []
+    /// What the join answers once released: false is "not found", which
+    /// would pass the walk on to the next network.
+    let found: Bool
+    init(found: Bool = true) { self.found = found }
     var calls: Int { lock.withLock { _calls } }
+    var ssids: [String] { lock.withLock { _ssids } }
     func join(ssid: String, password: String, interfaceName: String) async throws -> Bool {
-        lock.withLock { _calls += 1 }
+        lock.withLock {
+            _calls += 1
+            _ssids.append(ssid)
+        }
         await gate.wait()
-        return true
+        return found
     }
 }
 
@@ -199,11 +208,13 @@ final class NetworkFailoverCancellationTests: XCTestCase {
         XCTAssertFalse(n.machine.inOutage, "stopped driver entered an outage from a stale path update")
     }
 
-    private func makeJoiningDriver(joiner: GatedJoiner) throws -> NetworkFailover {
+    private func makeJoiningDriver(joiner: GatedJoiner, hotspots: [String] = ["Phone"]) throws -> NetworkFailover {
         let keychain = FakeKeychainStore()
-        try keychain.set(service: KeychainStore.service, account: "Phone", value: "secret")
+        for ssid in hotspots {
+            try keychain.set(service: KeychainStore.service, account: ssid, value: "secret")
+        }
         var config = Config()
-        config.hotspotSSID = "Phone"
+        config.hotspots = hotspots
         let clock = self.clock!
         return NetworkFailover(paths: home.paths, keychain: keychain, hotspotJoiner: joiner,
             notifier: notifier, wifiInterface: "en0", clock: { clock.now }) { config }
@@ -227,6 +238,32 @@ final class NetworkFailoverCancellationTests: XCTestCase {
 
         XCTAssertEqual(joiner.calls, 1)
         XCTAssertNil(n.retryTimer, "cancelled join re-armed the retry timer after stop()")
+    }
+
+    /// The session ends, or Wi-Fi comes back, while the first network's
+    /// join is in flight and then finds nothing: the walk stops there, and
+    /// the next network is never tried.
+    func testAJoinInFlightAcrossStopOrRecoveryDoesNotTryTheNextNetwork() async throws {
+        for recover in [false, true] {
+            let joiner = GatedJoiner(found: false)
+            let n = try makeJoiningDriver(joiner: joiner, hotspots: ["Phone", "Office"])
+            await n.simulate(satisfied: false)
+            clock.advance(FailoverMachine.initialDelay)
+            let tick = n.fireTimer()
+            await joiner.gate.waitUntilStarted()
+
+            if recover {
+                await n.simulate(satisfied: true)
+            } else {
+                n.stop()
+            }
+            await joiner.gate.open()
+            await tick.value
+
+            XCTAssertEqual(joiner.ssids, ["Phone"], recover ? "after recovery" : "after stop")
+            XCTAssertNil(n.retryTimer, recover ? "after recovery" : "after stop")
+            n.stop()
+        }
     }
 
     /// Stop, start a new outage, then let the old join finish: the new

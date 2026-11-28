@@ -202,7 +202,7 @@ final class UIStatusTests: XCTestCase {
         XCTAssertEqual(s.frozenCount, 0)
         XCTAssertFalse(s.dockerPaused)
         XCTAssertTrue(s.throttledBrowsers.isEmpty)
-        XCTAssertNil(s.hotspotPasswordReport)
+        XCTAssertEqual(s.hotspotPasswordReports, [])
         XCTAssertNil(s.instantWatts())
         s.refreshInstant()
         s.refreshOnDemand()
@@ -298,7 +298,7 @@ final class UIStatusTests: XCTestCase {
             machine: nil,
             actions: nil,
             throttledBrowsers: [Self.chrome],
-            hotspotWarning: HotspotPasswordProblem.unreadable.menuLine,
+            hotspotWarnings: [HotspotPasswordProblem.unreadable.menuLine(for: "Phone")],
             error: "sudo: a password is required"
         )
         XCTAssertEqual(
@@ -306,25 +306,25 @@ final class UIStatusTests: XCTestCase {
             [.info, .warning, .relaunchBrowser(Self.chrome), .warning, .warning, .separator, .settings, .quit]
         )
         XCTAssertEqual(items[3], StatusMenu.Item(
-            title: "\u{26A0} Hotspot password unreadable by this build: enter it again in Settings",
+            title: "\u{26A0} Password for \u{201C}Phone\u{201D} unreadable by this build: enter it again in Settings",
             kind: .warning
         ))
         XCTAssertEqual(
-            StatusMenu.items(sessionActive: false, sleepHeld: false, machine: nil, actions: nil, throttledBrowsers: [], hotspotWarning: nil, error: nil).map(\.kind),
+            StatusMenu.items(sessionActive: false, sleepHeld: false, machine: nil, actions: nil, throttledBrowsers: [], hotspotWarnings: [" "], error: nil).map(\.kind),
             [.settings, .quit]
         )
     }
 
-    /// Each problem has a menu line, a sentence for the notification, and a
-    /// Settings notice except for a missing item, where the empty field is
-    /// the notice.
+    /// Each problem has a menu line and a sentence for the notification,
+    /// both naming the network, and a status for its row in Settings.
     func testHotspotPasswordProblemCopy() {
-        XCTAssertEqual(HotspotPasswordProblem.missing.menuLine, "\u{26A0} Hotspot password not saved: enter it in Settings")
-        XCTAssertNil(HotspotPasswordProblem.missing.settingsNotice)
-        XCTAssertTrue(HotspotPasswordProblem.unreadable.settingsNotice?.contains("Enter it again and save") ?? false)
-        XCTAssertTrue(HotspotPasswordProblem.unreadable.explanation.hasSuffix("Enter it again in Settings."))
-        XCTAssertEqual(HotspotPasswordProblem.error("keychain: boom").menuLine, "\u{26A0} Hotspot password unreadable: keychain: boom")
-        XCTAssertEqual(HotspotPasswordProblem.error("keychain: boom").settingsNotice, "The saved password can't be read: keychain: boom")
+        XCTAssertEqual(HotspotPasswordProblem.missing.menuLine(for: "Phone"), "\u{26A0} No password saved for \u{201C}Phone\u{201D}: enter it in Settings")
+        XCTAssertEqual(HotspotPasswordProblem.missing.explanation(for: "Phone"), "No password is saved for \u{201C}Phone\u{201D}. Enter it in Settings.")
+        XCTAssertEqual(HotspotPasswordProblem.missing.settingsStatus, "No password saved")
+        XCTAssertTrue(HotspotPasswordProblem.unreadable.settingsStatus.contains("Set it again"))
+        XCTAssertTrue(HotspotPasswordProblem.unreadable.explanation(for: "Phone").hasSuffix("Enter it again in Settings."))
+        XCTAssertEqual(HotspotPasswordProblem.error("keychain: boom").menuLine(for: "Phone"), "\u{26A0} Password for \u{201C}Phone\u{201D} unreadable: keychain: boom")
+        XCTAssertEqual(HotspotPasswordProblem.error("keychain: boom").settingsStatus, "The saved password can't be read: keychain: boom")
         XCTAssertEqual(KeychainError(status: errSecAuthFailed).problem, .unreadable)
         XCTAssertEqual(KeychainError(status: errSecInteractionNotAllowed).problem, .unreadable)
         XCTAssertEqual(KeychainError(status: errSecInvalidOwnerEdit).problem, .unreadable)
@@ -1187,7 +1187,7 @@ final class RecordingStatusSource: StatusSource {
     var dockerPaused = false
     var throttledBrowsers: [ThrottledBrowser] = []
     var relaunchProblems: [String] = []
-    var hotspotPasswordReport: HotspotPasswordReport? = nil
+    var hotspotPasswordReports: [HotspotPasswordReport] = []
     private(set) var relaunched: [ThrottledBrowser] = []
 
     func refreshOnDemand() {}

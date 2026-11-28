@@ -30,9 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         let manager = SessionManager.live()
         self.manager = manager
-        secrets = KeychainHotspotSecretStore(keychain: KeychainStore()) {
-            manager.config.hotspotSSID
-        }
+        secrets = KeychainHotspotSecretStore(keychain: KeychainStore())
         if let services = manager.services {
             status = LiveStatusSource(services: services)
             locationPermission = services.locationPermission

@@ -59,7 +59,10 @@ struct Config: Codable, Equatable, Sendable {
     var thermalRules: Bool = true
 
     // Network failover
-    var hotspotSSID: String = ""
+    /// Networks the failover may join when Wi-Fi drops during a session,
+    /// best first. Each one's password is in the keychain under its SSID.
+    /// `rankedHotspots` is what the failover and Settings read.
+    var hotspots: [String] = []
     /// Seconds of outage after which tmux panes are nudged.
     var nudgeThreshold: TimeInterval = 90
     /// tmux targets as `session:window.pane`. Only a pane carrying the
@@ -159,12 +162,37 @@ struct Config: Codable, Equatable, Sendable {
         lowPowerFloor = try c.decodeIfPresent(Int.self, forKey: .lowPowerFloor) ?? d.lowPowerFloor
         endFloor = try c.decodeIfPresent(Int.self, forKey: .endFloor) ?? d.endFloor
         thermalRules = try c.decodeIfPresent(Bool.self, forKey: .thermalRules) ?? d.thermalRules
-        hotspotSSID = try c.decodeIfPresent(String.self, forKey: .hotspotSSID) ?? d.hotspotSSID
+        if let ranked = try c.decodeIfPresent([String].self, forKey: .hotspots) {
+            hotspots = ranked
+        } else {
+            // Before the ranked list there was one hotspot. Its password is
+            // already in the keychain under the same SSID, so it simply
+            // becomes the first network.
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            let ssid = HotspotSSID.normalized(try legacy.decodeIfPresent(String.self, forKey: .hotspotSSID) ?? "")
+            hotspots = ssid.isEmpty ? d.hotspots : [ssid]
+        }
         nudgeThreshold = try c.decodeIfPresent(TimeInterval.self, forKey: .nudgeThreshold) ?? d.nudgeThreshold
         tmuxTargets = try c.decodeIfPresent([String].self, forKey: .tmuxTargets) ?? d.tmuxTargets
         tmuxNudgePressesEnter = try c.decodeIfPresent(Bool.self, forKey: .tmuxNudgePressesEnter) ?? d.tmuxNudgePressesEnter
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
         launchAtLoginInstall = try c.decodeIfPresent(String.self, forKey: .launchAtLoginInstall)
+    }
+}
+
+// MARK: Network failover
+
+extension Config {
+    /// Keys earlier builds wrote and this one only reads.
+    private enum LegacyKeys: String, CodingKey {
+        case hotspotSSID
+    }
+
+    /// The fallback networks in rank order: trimmed, empty names dropped,
+    /// and each SSID once, at its best rank.
+    var rankedHotspots: [String] {
+        var seen = Set<String>()
+        return hotspots.map(HotspotSSID.normalized).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }
 

@@ -156,12 +156,12 @@ final class IntegrationWiringTests: XCTestCase {
         XCTAssertTrue(items.contains(StatusMenu.Item(title: "\u{26A0} \(reason)", kind: .warning)), "\(items.map(\.title))")
     }
 
-    /// The failover's report about the hotspot password is a menu line
-    /// while that hotspot is the one configured. After an SSID edit it is
-    /// about an item no join reads, and the line goes; editing the SSID
-    /// back brings it back, since nothing has changed that item.
+    /// The failover's reports about fallback-network passwords are menu
+    /// lines, in rank order, while those networks are on the list. A
+    /// network taken off the list loses its line; putting it back brings
+    /// the line back, since nothing has changed its item.
     @MainActor
-    func testTheMenuShowsTheHotspotReportOnlyForTheConfiguredSSID() {
+    func testTheMenuShowsHotspotReportsOnlyForListedNetworks() {
         let h = Harness()
         defer { h.home.destroy() }
         let services = AppServices(
@@ -173,18 +173,41 @@ final class IntegrationWiringTests: XCTestCase {
         )
         let source = LiveStatusSource(services: services)
         let manager = h.makeManager()
-        manager.config.hotspotSSID = "Phone"
-        services.status.hotspotPasswordReport = HotspotPasswordReport(ssid: "Phone", problem: .unreadable)
+        manager.config.hotspots = ["Phone", "Office"]
+        let phone = HotspotPasswordReport(ssid: "Phone", problem: .unreadable)
+        let office = HotspotPasswordReport(ssid: "Office", problem: .missing)
+        services.status.hotspotPasswordReports = [phone, office]
         // A debug build also has the lid simulation line.
         func warnings() -> [String] {
-            StatusItemController.menuItems(manager: manager, status: source).map(\.title).filter { $0.contains("Hotspot") }
+            StatusItemController.menuItems(manager: manager, status: source).map(\.title).filter { $0.contains("\u{201C}") }
         }
 
-        XCTAssertEqual(warnings(), [HotspotPasswordProblem.unreadable.menuLine])
-        manager.config.hotspotSSID = "Other Phone"
-        XCTAssertEqual(warnings(), [])
-        manager.config.hotspotSSID = " Phone "
-        XCTAssertEqual(warnings(), [HotspotPasswordProblem.unreadable.menuLine])
+        XCTAssertEqual(warnings(), [phone.menuLine, office.menuLine])
+        manager.config.hotspots = ["Office"]
+        XCTAssertEqual(warnings(), [office.menuLine])
+        manager.config.hotspots = [" Phone ", "Office"]
+        XCTAssertEqual(warnings(), [phone.menuLine, office.menuLine])
+    }
+
+    /// Saving a network's password in Settings clears that network's
+    /// line at once and leaves the others.
+    @MainActor
+    func testSavingAPasswordClearsOnlyThatNetworksReport() {
+        let h = Harness()
+        defer { h.home.destroy() }
+        let services = AppServices(
+            paths: h.home.paths,
+            notifier: RecordingNotifier(),
+            audio: FakeAudioControl(),
+            processControl: FakeProcessControl(),
+            locationPermission: LocationPermission(authorizationStatus: .notDetermined)
+        )
+        let office = HotspotPasswordReport(ssid: "Office", problem: .missing)
+        services.status.hotspotPasswordReports = [HotspotPasswordReport(ssid: "Phone", problem: .unreadable), office]
+
+        services.hotspotPasswordChanged(ssid: " Phone ")
+
+        XCTAssertEqual(services.status.hotspotPasswordReports, [office])
     }
 
     /// The line belongs to the last relaunch. Starting another clears it
@@ -419,64 +442,17 @@ final class IntegrationWiringTests: XCTestCase {
     }
 
     @MainActor
-    func testKeychainSecretStoreUsesFailoverServiceAndCurrentSSID() async throws {
+    func testKeychainSecretStoreUsesTheFailoversServiceAndAccount() async throws {
         let keychain = FakeKeychainStore()
-        let ssid = Locked("Phone")
-        let store = KeychainHotspotSecretStore(keychain: keychain, queue: KeychainQueue()) { ssid.value }
+        let store = KeychainHotspotSecretStore(keychain: keychain, queue: KeychainQueue())
 
-        try await store.save("secret")
+        try await store.save("secret", for: "Phone")
 
         XCTAssertEqual(try keychain.get(service: KeychainStore.service, account: "Phone"), "secret")
-        let loaded = try await store.load()
-        XCTAssertEqual(loaded, "secret")
-
-        ssid.value = "Other Phone"
-        let other = try await store.load()
+        let peeked = try await store.peek("Phone")
+        XCTAssertEqual(peeked, "secret")
+        let other = try await store.peek("Other Phone")
         XCTAssertNil(other)
-    }
-
-    @MainActor
-    func testKeychainSecretStoreMovesPasswordWhenSSIDChanges() async throws {
-        let keychain = FakeKeychainStore()
-        let ssid = Locked("Old Phone")
-        let store = KeychainHotspotSecretStore(keychain: keychain, queue: KeychainQueue()) { ssid.value }
-        let first = try await store.save("first")
-        XCTAssertEqual(first, HotspotPasswordChange(ssid: "Old Phone"))
-
-        ssid.value = "New Phone"
-        let moved = try await store.save("replacement")
-
-        XCTAssertEqual(moved, HotspotPasswordChange(ssid: "New Phone", removed: "Old Phone"), "the save says which item it removed")
-        XCTAssertNil(try keychain.get(service: KeychainStore.service, account: "Old Phone"))
-        XCTAssertEqual(try keychain.get(service: KeychainStore.service, account: "New Phone"), "replacement")
-        let again = try await store.save("again")
-        XCTAssertEqual(again, HotspotPasswordChange(ssid: "New Phone"))
-
-        ssid.value = "Third Phone"
-        let cleared = try await store.delete()
-        XCTAssertEqual(cleared, HotspotPasswordChange(ssid: "Third Phone", removed: "New Phone"), "a clear says which item it removed too")
-        XCTAssertNil(try keychain.get(service: KeychainStore.service, account: "New Phone"))
-    }
-
-    /// Settings rereads the password when the failover's report clears.
-    /// That check must not change which account a save moves the password
-    /// from, or an SSID typed meanwhile leaves the old item behind.
-    @MainActor
-    func testAPeekAfterAnSSIDChangeStillLetsASaveMoveThePassword() async throws {
-        let keychain = FakeKeychainStore()
-        let ssid = Locked("Old Phone")
-        let store = KeychainHotspotSecretStore(keychain: keychain, queue: KeychainQueue()) { ssid.value }
-        try await store.save("first")
-        let loaded = try await store.load()
-        XCTAssertEqual(loaded, "first")
-
-        ssid.value = "New Phone"
-        let peeked = try await store.peek()
-        XCTAssertNil(peeked)
-        try await store.save("replacement")
-
-        XCTAssertNil(try keychain.get(service: KeychainStore.service, account: "Old Phone"))
-        XCTAssertEqual(try keychain.get(service: KeychainStore.service, account: "New Phone"), "replacement")
     }
 
     func testWiFiStatusNameExplainsLocationRedaction() {

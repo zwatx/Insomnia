@@ -24,15 +24,15 @@ only these modes and leaves any access control list (ACL) on these files as it
 is, so an ACL someone added can still give another account access. Logs are capped at
 1 MiB with one older copy kept. A log the user replaced with a symlink is not
 rotated: the file it points to is the user's to manage. Location
-Services access is requested only when a hotspot is saved or a session starts
-with one configured; it is used to read Wi-Fi network names and the app never
+Services access is requested only when a fallback network is added or a session
+starts with one configured; it is used to read Wi-Fi network names and the app never
 requests location updates. With the App Nap setting on (off by default), the
 app writes `NSAppSleepDisabled` into the preferences of each app on the agent
 list, after recording the previous value in its journal, and puts it back at
 session end.
 
-The hotspot password is a generic-password item in the login Keychain
-(service `insomnia-hotspot`). Its access list names only the Insomnia build
+Each fallback network's password is a generic-password item in the login
+Keychain (service `insomnia-hotspot`, account = the network name). Its access list names only the Insomnia build
 that saved it, so any other program asking for it gets the system Keychain
 prompt, which you can refuse. Insomnia itself reads the item with prompts
 switched off: an item it may not read is reported in the menu and in Settings

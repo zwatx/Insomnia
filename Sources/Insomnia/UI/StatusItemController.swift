@@ -682,8 +682,10 @@ final class StatusItemController: NSObject {
             ),
             throttledBrowsers: status.throttledBrowsers,
             relaunchProblems: status.relaunchProblems,
-            // A report about an SSID edited away since is not shown.
-            hotspotWarning: status.hotspotPasswordReport?.problem(for: manager.config.hotspotSSID)?.menuLine,
+            // In the list's order now; a network removed since is not shown.
+            hotspotWarnings: manager.config.rankedHotspots.compactMap { ssid in
+                status.hotspotPasswordReports.first { $0.ssid == ssid }?.menuLine
+            },
             error: manager.lastError,
             commandRunning: manager.commandWarning,
             foreignSleep: manager.foreignSleepWarning,

@@ -28,10 +28,10 @@ final class SystemStatus {
     /// line when a session starts; the end of a session leaves them, since
     /// the browsers they name may still be closed.
     var relaunchProblems: [String: String] = [:]
-    /// Why the failover could not join the hotspot this session, if a join
-    /// was skipped for want of a readable password, and for which SSID.
-    /// The menu shows it while that SSID is the one configured.
-    var hotspotPasswordReport: HotspotPasswordReport?
+    /// The fallback networks the failover skipped this session for want of
+    /// a readable password, in rank order. The menu shows those still on
+    /// the list.
+    var hotspotPasswordReports: [HotspotPasswordReport] = []
 
     @ObservationIgnored var refresher: (@MainActor () async -> Void)?
 
@@ -135,10 +135,10 @@ final class AppServices {
         self.manager = manager
         let config = manager.config
         status.lastGap = nil
-        status.hotspotPasswordReport = nil
+        status.hotspotPasswordReports = []
         status.relaunchProblems = [:]
 
-        if !config.hotspotSSID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !config.rankedHotspots.isEmpty {
             locationPermission.requestWhenInUse()
         }
 
@@ -178,7 +178,7 @@ final class AppServices {
             manager?.config ?? Config()
         }
         net.onRecovered = { [weak self] gap in self?.status.lastGap = gap }
-        net.onPasswordReport = { [weak self] report in self?.status.hotspotPasswordReport = report }
+        net.onPasswordReports = { [weak self] reports in self?.status.hotspotPasswordReports = reports }
         network = net
         networkTask = Task { [weak self, weak net] in
             guard let self, let net else { return }
@@ -214,7 +214,7 @@ final class AppServices {
         cancelBrowserTasks()
         network?.stop()
         network = nil
-        status.hotspotPasswordReport = nil
+        status.hotspotPasswordReports = []
         lidActions = nil
         floors = nil
         syncState()
@@ -313,16 +313,13 @@ final class AppServices {
         await task.value
     }
 
-    /// Settings saved or cleared the hotspot password and made `change`:
-    /// the menu line about the old one no longer applies, unless it is
-    /// about the hotspot configured now and the save touched neither of
-    /// its items (`HotspotPasswordReport.stands`), and the next outage
-    /// reports afresh.
-    func hotspotPasswordChanged(_ change: HotspotPasswordChange, configuredSSID: String) {
-        if status.hotspotPasswordReport?.stands(after: change, configuredSSID: configuredSSID) != true {
-            status.hotspotPasswordReport = nil
-        }
-        network?.passwordChanged(change, configuredSSID: configuredSSID)
+    /// Settings saved, replaced or removed the password for `ssid`: the
+    /// menu line about it no longer applies, and the next outage reports
+    /// afresh.
+    func hotspotPasswordChanged(ssid: String) {
+        let ssid = HotspotSSID.normalized(ssid)
+        status.hotspotPasswordReports.removeAll { $0.ssid == ssid }
+        network?.passwordChanged(ssid: ssid)
     }
 
     /// Re-run the floors with the current inputs. Settings that change a

@@ -35,7 +35,7 @@ final class ConfigTests: XCTestCase {
         XCTAssertTrue(c.lowPowerOnLidClose)
         XCTAssertTrue(c.thermalRules)
         XCTAssertFalse(c.disableAppNapForAgents, "writing other apps' preferences is opt-in")
-        XCTAssertEqual(c.hotspotSSID, "")
+        XCTAssertEqual(c.hotspots, [])
         XCTAssertEqual(c.tmuxTargets, [])
         XCTAssertFalse(c.tmuxNudgePressesEnter)
         XCTAssertFalse(c.launchAtLogin)
@@ -329,11 +329,32 @@ final class ConfigTests: XCTestCase {
 
     func testRoundTrip() throws {
         var c = Config()
-        c.hotspotSSID = "iPhone"
+        c.hotspots = ["iPhone", "Office"]
         c.tmuxTargets = ["main:0.1"]
         c.presets = [60]
         let data = try Store.makeEncoder().encode(c)
         XCTAssertEqual(try Store.makeDecoder().decode(Config.self, from: data), c)
+    }
+
+    /// A config.json from before the ranked list had one hotspot. It
+    /// becomes the first fallback network; its password is already in the
+    /// keychain under the same SSID. A blank one becomes no network.
+    func testTheSingleHotspotOfAnEarlierConfigBecomesTheFirstNetwork() throws {
+        let decoder = Store.makeDecoder()
+        let old = try decoder.decode(Config.self, from: Data(#"{"hotspotSSID": " iPhone "}"#.utf8))
+        XCTAssertEqual(old.hotspots, ["iPhone"])
+        let blank = try decoder.decode(Config.self, from: Data(#"{"hotspotSSID": "  "}"#.utf8))
+        XCTAssertEqual(blank.hotspots, [])
+        let both = try decoder.decode(Config.self, from: Data(#"{"hotspotSSID": "Old", "hotspots": ["A", "B"]}"#.utf8))
+        XCTAssertEqual(both.hotspots, ["A", "B"], "the list wins over the old key")
+    }
+
+    /// What the failover and Settings read: trimmed, blanks dropped, each
+    /// SSID once at its best rank.
+    func testRankedHotspotsAreTrimmedAndUnique() {
+        var c = Config()
+        c.hotspots = [" Phone", "", "Office", "Phone ", "  "]
+        XCTAssertEqual(c.rankedHotspots, ["Phone", "Office"])
     }
 
     /// The install on file for the login item is absent in configs written
