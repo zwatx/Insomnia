@@ -1,14 +1,21 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// The settings window (spec 10). Every change is written straight through
-/// `manager.config` to config.json.
+/// One pane of the settings window (spec 10). Every change is written
+/// straight through `manager.config` to config.json.
+///
+/// Each pane gets its own instance (`SettingsWindow` hosts one per tab),
+/// so a pane only does its own work when it appears: General refreshes the
+/// login item, Lid Close watches running apps for its freeze preview, and
+/// Network reads the keychain.
 struct SettingsView: View {
     let manager: SessionManager
     let secrets: any HotspotSecretStore
     let locationPermission: LocationPermission
     /// Launch at login as macOS reports it, not as config.json remembers it.
     let loginItem: LoginItem
+    let pane: SettingsPane
 
     @State private var newPreset = ""
     @State private var presetError: String?
@@ -21,37 +28,61 @@ struct SettingsView: View {
     /// Names of the apps the automatic lid-close scope would freeze right
     /// now (the freeze list excluded); refreshed on appear and toggle.
     @State private var wouldFreeze: [String] = []
+    /// The form's measured content height; nil until the first layout.
+    @State private var contentHeight: CGFloat?
 
     var body: some View {
-        Form {
-            sessionSection
-            lidSection
-            agentSection
-            powerSection
-            networkSection
-            appSection
-        }
-        .formStyle(.grouped)
-        .frame(width: 520)
-        .frame(minHeight: 560, idealHeight: 720)
-        .onAppear {
-            loadPassword()
-            refreshWouldFreeze()
+        switch pane {
+        case .general:
+            form {
+                sessionSection
+                appSection
+            }
             // The user may have approved or removed the item in System
             // Settings since the launch-time check (LoginItem also re-reads
             // whenever the app becomes active, for a window left open).
-            loginItem.refresh()
+            .onAppear { loginItem.refresh() }
+        case .lid:
+            form { lidSection }
+                .onAppear(perform: refreshWouldFreeze)
+                // The preview depends on the toggle, both lists and what is
+                // running: recompute on any config change and whenever an
+                // app launches or quits. Only while this pane exists.
+                .onChange(of: manager.config) { refreshWouldFreeze() }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in refreshWouldFreeze() }
+                .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in refreshWouldFreeze() }
+        case .agents:
+            form { agentSection }
+        case .power:
+            form { powerSection }
+        case .network:
+            form { networkSection }
+                .onAppear(perform: loadPassword)
+                // The failover may find the saved password unreadable while
+                // the window is open, and an SSID edit makes the notice about
+                // another hotspot's item: the notice follows both.
+                .onChange(of: manager.services?.status.hotspotPasswordReport) { recheckPassword() }
+                .onChange(of: HotspotSSID.normalized(manager.config.hotspotSSID)) { recheckPassword() }
         }
-        // The failover may find the saved password unreadable while the
-        // window is open, and an SSID edit makes the notice about another
-        // hotspot's item: the notice follows both.
-        .onChange(of: manager.services?.status.hotspotPasswordReport) { recheckPassword() }
-        .onChange(of: HotspotSSID.normalized(manager.config.hotspotSSID)) { recheckPassword() }
-        // The preview depends on the toggle, both lists and what is running:
-        // recompute on any config change and whenever an app launches or quits.
-        .onChange(of: manager.config) { refreshWouldFreeze() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in refreshWouldFreeze() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in refreshWouldFreeze() }
+    }
+
+    /// A grouped form at the window's width, as tall as its content, so the
+    /// tab controller can size the window to each pane, but no taller than
+    /// the screen: a pane that does not fit scrolls.
+    private func form<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        Form(content: content)
+            .formStyle(.grouped)
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom
+            } action: { _, height in
+                contentHeight = height
+            }
+            .frame(width: 540, height: min(contentHeight ?? 480, Self.maxPaneHeight))
+    }
+
+    /// The screen's usable height less the title bar and the tab toolbar.
+    private static var maxPaneHeight: CGFloat {
+        max(320, (NSScreen.main?.visibleFrame.height ?? 900) - 120)
     }
 
     // MARK: Bindings
@@ -93,27 +124,28 @@ struct SettingsView: View {
         Binding(get: { manager.config.endFloor }, set: { v in update { $0.setEndFloor(v) } })
     }
 
-    // MARK: Sections
+    // MARK: General
 
     private var sessionSection: some View {
-        Section("Session") {
+        Section {
             ForEach(manager.config.presets, id: \.self) { p in
                 HStack {
                     Text(chipLabel(for: p))
                         .monospacedDigit()
-                    Spacer()
                     if p == manager.config.defaultPreset {
-                        Text("default").font(.caption).foregroundStyle(.secondary)
+                        Badge("Default")
                     }
+                    Spacer()
                     removeButton {
                         update { $0.presets.removeAll { $0 == p } }
                     }
                 }
             }
             HStack {
-                TextField("Add preset (30m, 2h, 1h30m, 3d)", text: $newPreset)
-                    .textFieldStyle(.roundedBorder)
+                TextField("Add preset", text: $newPreset, prompt: Text("30m, 2h, 1h30m, 3d"))
+                    .labelsHidden()
                     .onSubmit(addPreset)
+                    .onChange(of: newPreset) { presetError = nil }
                 Button("Add", action: addPreset)
                     .disabled(DurationParser.seconds(from: newPreset) == nil)
             }
@@ -129,8 +161,10 @@ struct SettingsView: View {
                 }
             }
             LabeledContent("Maximum session") {
-                Text(chipLabel(for: manager.config.maxDuration)).foregroundStyle(.secondary)
+                Text(chipLabel(for: manager.config.maxDuration)).monospacedDigit()
             }
+        } header: {
+            Text("Presets")
         }
     }
 
@@ -150,74 +184,168 @@ struct SettingsView: View {
         newPreset = ""
     }
 
+    private var appSection: some View {
+        Section("App") {
+            Toggle("Launch at login", isOn: launchAtLogin)
+            loginItemNote
+            LabeledContent("Config file") {
+                HStack(spacing: 6) {
+                    Text(manager.paths.configFile.path)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([manager.paths.configFile])
+                    } label: {
+                        Image(systemName: "arrow.right.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show in Finder")
+                    .accessibilityLabel("Show config file in Finder")
+                }
+            }
+            if LidSimulationBuild.isCompiledIn {
+                Text(LidSimulationBuild.marker)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// The switch shows what macOS has on file (`LoginItem.isRegistered`:
+    /// enabled or waiting for approval), so a registration that an upgrade
+    /// dropped reads as off even while config.json still says on, and a
+    /// pending one can be withdrawn by turning the switch off; the note
+    /// below explains the state.
+    private var launchAtLogin: Binding<Bool> {
+        Binding(
+            get: { loginItem.isRegistered },
+            set: { on in
+                // Persist only what macOS accepted; a refused change leaves
+                // the flag as it was and its error on screen.
+                update { config in _ = loginItem.set(on, config: &config) }
+            }
+        )
+    }
+
+    /// One line under the switch: the last error, a pending approval with
+    /// the button that opens Login Items, or a flag macOS no longer honours.
+    @ViewBuilder
+    private var loginItemNote: some View {
+        if let error = loginItem.error {
+            Text("Login item: \(error)").font(.caption).foregroundStyle(.red)
+        } else if loginItem.needsApproval {
+            HStack {
+                Text("Waiting for approval in System Settings > General > Login Items. Turn the switch off to withdraw it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Open Login Items") { loginItem.openLoginItems() }
+            }
+        } else if manager.config.launchAtLogin, !loginItem.isRegistered {
+            Text("Login item: macOS reports it \(loginItem.status.description). Turn the switch on to register it again.")
+                .font(.caption)
+                .foregroundStyle(.orange)
+        }
+    }
+
+    // MARK: Lid close
+
     /// Under the mute toggle and in the README. Apple Platform Security,
     /// "Hardware microphone disconnect".
     static let microphoneNote = "On Mac laptops with Apple silicon or a T2 chip, closing the lid disconnects the built-in microphone in hardware. Recording a meeting with the lid closed needs AirPods or an external mic."
 
     private var lidSection: some View {
-        Section {
+        Group {
             // The one-time lid-close update, for a user who has
             // notifications turned off. Stays until dismissed.
             if let notice = manager.config.lidCloseDefaultsNotice {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(notice.settingsLine)
-                        .font(.callout)
-                    Spacer()
-                    Button("Dismiss") { manager.dismissLidCloseNotice() }
+                Section {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label {
+                            Text(notice.settingsLine)
+                        } icon: {
+                            Image(systemName: "info.circle.fill").foregroundStyle(.tint)
+                        }
+                        Spacer()
+                        Button("Dismiss") { manager.dismissLidCloseNotice() }
+                    }
                 }
             }
-            Toggle("Turn off the display and keyboard backlight", isOn: bind(\.darkenDisplayOnLidClose))
-            ForEach(manager.darkenRefusals, id: \.self) { reason in
-                Text(reason)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            bundleList(
-                title: "Freeze while the lid is closed",
-                items: manager.config.freezeList,
-                newValue: $newFreezeBundle,
-                add: { id in update { if !$0.freezeList.contains(id) { $0.freezeList.append(id) } } },
-                remove: { id in update { $0.freezeList.removeAll { $0 == id } } }
-            )
-            Toggle("Freeze every other app while the lid is closed", isOn: bind(\.freezeAllApps))
-            Text(wouldFreezeText)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Toggle("Pause Docker Desktop when no containers are running", isOn: bind(\.dockerRule))
-            Text("Off by default. When on, Docker Desktop is paused only if a second check right before the pause still finds no running container; a container that starts in that last moment is paused with it.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Toggle("Mute audio on lid close", isOn: bind(\.muteOnLidClose))
-            Text(Self.microphoneNote)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Toggle("Low Power Mode while the lid is closed", isOn: bind(\.lowPowerOnLidClose))
+            Section {
+                Toggle(isOn: bind(\.darkenDisplayOnLidClose)) {
+                    Text("Turn off the display and keyboard backlight")
+                    Text("Both levels are saved and restored when the lid opens. If Insomnia is not running then, press the brightness-up key.")
+                }
+                ForEach(manager.darkenRefusals, id: \.self) { reason in
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Toggle(isOn: bind(\.muteOnLidClose)) {
+                    Text("Mute audio on lid close")
+                    Text(Self.microphoneNote)
+                }
+                Toggle(isOn: bind(\.lowPowerOnLidClose)) {
+                    Text("Low Power Mode while the lid is closed")
+                }
                 // A floor input: apply it now if the lid is already closed.
                 .onChange(of: manager.config.lowPowerOnLidClose) { manager.services?.reevaluateFloors() }
-        } header: {
-            Text("Lid-close actions")
-        } footer: {
-            Text("Apps on the list above are stopped with SIGSTOP while the lid is closed and resumed when it opens. With \"Freeze every other app\" on (off by default), every other Dock app is stopped too, except agent apps, Apple apps, Docker Desktop and built-in protected apps (editors, terminals, browsers, AI apps, password managers, local databases, Tailscale, local model servers, and meeting, recording and dictation apps such as Zoom, Teams, Webex, Wispr Flow, Granola, Otter, OBS and Loom). Agent apps are never frozen. The display brightness and keyboard backlight are saved, set to zero and restored when the lid opens. If Insomnia is not running when you open the lid, press the brightness-up key.")
+            } header: {
+                Text("When the lid closes")
+            }
+            Section {
+                bundleList(
+                    items: manager.config.freezeList,
+                    newValue: $newFreezeBundle,
+                    add: { id in update { if !$0.freezeList.contains(id) { $0.freezeList.append(id) } } },
+                    remove: { id in update { $0.freezeList.removeAll { $0 == id } } }
+                )
+            } header: {
+                Text("Freeze while the lid is closed")
+            } footer: {
+                Text("Listed apps are stopped with SIGSTOP when the lid closes and resumed when it opens. Agent apps are never frozen.")
+            }
+            Section {
+                Toggle(isOn: bind(\.freezeAllApps)) {
+                    Text("Freeze every other app while the lid is closed")
+                    Text(wouldFreezeText)
+                }
+                Toggle(isOn: bind(\.dockerRule)) {
+                    Text("Pause Docker Desktop when no containers are running")
+                    Text("Checked again right before the pause; a container that starts in that last moment is paused with it.")
+                }
+            } header: {
+                Text("Automatic freezing")
+            } footer: {
+                Text("Both are off by default. \"Freeze every other app\" stops every other Dock app except agent apps, Apple apps, Docker Desktop and protected apps: editors, terminals, browsers, AI apps, password managers, local databases, Tailscale, local model servers, and meeting, recording and dictation apps such as Zoom, Teams, Webex, Wispr Flow, Granola, Otter, OBS and Loom.")
+            }
         }
     }
 
     private var agentSection: some View {
-        Section {
-            bundleList(
-                title: "Never throttle or freeze",
-                items: manager.config.agentList,
-                newValue: $newAgentBundle,
-                add: { id in update { if !$0.agentList.contains(id) { $0.agentList.append(id) } } },
-                remove: { id in update { $0.agentList.removeAll { $0 == id } } }
-            )
-            Toggle("Turn App Nap off for these apps during a session", isOn: bind(\.disableAppNapForAgents))
-            Text("Writes NSAppSleepDisabled = YES into each listed app's preferences when a session starts and puts the previous value back when it ends.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        } header: {
-            Text("Agent apps")
-        } footer: {
-            Text("Agent apps are never frozen or throttled. Editors, AI apps, terminals, browsers, password managers, local databases, Tailscale, local model servers, and meeting, recording and dictation apps are also protected from the automatic lid-close scope even when they are not listed here; adding one to the freeze list above overrides that.")
+        Group {
+            Section {
+                bundleList(
+                    items: manager.config.agentList,
+                    newValue: $newAgentBundle,
+                    add: { id in update { if !$0.agentList.contains(id) { $0.agentList.append(id) } } },
+                    remove: { id in update { $0.agentList.removeAll { $0 == id } } }
+                )
+            } header: {
+                Text("Never throttle or freeze")
+            } footer: {
+                Text("Editors, AI apps, terminals, browsers, password managers, local databases, Tailscale, local model servers, and meeting, recording and dictation apps are protected from automatic freezing even when not listed. Adding one to the freeze list overrides that.")
+            }
+            Section {
+                Toggle(isOn: bind(\.disableAppNapForAgents)) {
+                    Text("Turn App Nap off for these apps during a session")
+                    Text("Writes NSAppSleepDisabled = YES into each listed app's preferences when a session starts, and puts the previous value back when it ends.")
+                }
+            }
         }
     }
 
@@ -232,83 +360,108 @@ struct SettingsView: View {
         wouldFreeze = FreezePlanner.automaticCandidates(config: manager.config, apps: Freezer.runningApps(), selfBundleId: selfId).map(\.name)
     }
 
+    // MARK: Power
+
     private var powerSection: some View {
-        Section("Battery and thermal") {
-            Stepper(value: lowPowerFloor, in: 0...100, step: Config.floorStep) {
-                LabeledContent("Low Power Mode below", value: "\(manager.config.lowPowerFloor)%")
+        Group {
+            Section {
+                Stepper(value: lowPowerFloor, in: 0...100, step: Config.floorStep) {
+                    LabeledContent("Low Power Mode below", value: "\(manager.config.lowPowerFloor)%")
+                }
+                Stepper(value: endFloor, in: 0...Config.maxEndFloor, step: Config.floorStep) {
+                    LabeledContent("End session below", value: "\(manager.config.endFloor)%")
+                }
+            } header: {
+                Text("Battery")
+            } footer: {
+                Text("0 turns the battery end off. The end floor stays below the Low Power Mode floor; moving one onto the other moves it along.")
             }
-            Stepper(value: endFloor, in: 0...Config.maxEndFloor, step: Config.floorStep) {
-                LabeledContent("End session below", value: "\(manager.config.endFloor)%")
+            Section {
+                Toggle(isOn: bind(\.thermalRules)) {
+                    Text("Thermal rules")
+                    Text("Low Power Mode when the Mac runs hot, and the session ends when it gets critical.")
+                }
+            } header: {
+                Text("Thermal")
             }
-            Text("0 turns the battery end off. The end floor stays below the Low Power Mode floor. Moving one onto the other moves it along.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Toggle("Thermal rules (Low Power Mode when hot, end when critical)", isOn: bind(\.thermalRules))
         }
     }
 
+    // MARK: Network
+
     private var networkSection: some View {
-        Section {
-            TextField("Hotspot SSID", text: bind(\.hotspotSSID))
-            HStack {
-                SecureField("Hotspot password", text: Binding(get: { hotspot.password }, set: { hotspot.edit($0) }))
-                    .onSubmit(savePassword)
-                Button(hotspot.buttonTitle(ssid: manager.config.hotspotSSID), action: savePassword)
-                    .disabled(hotspot.password.isEmpty || hotspot.saving)
-            }
-            if let notice = hotspot.notice {
-                Text(notice).font(.caption).foregroundStyle(.orange)
-            }
-            VStack(alignment: .leading, spacing: 2) {
+        Group {
+            Section {
+                TextField("Hotspot SSID", text: bind(\.hotspotSSID))
                 HStack {
-                    Text("Location: \(locationPermission.statusDescription)")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if locationPermission.isDenied {
-                        Button("Open Location Services") {
-                            locationPermission.openLocationServicesSettings()
-                        }
-                    }
+                    SecureField("Password", text: Binding(get: { hotspot.password }, set: { hotspot.edit($0) }))
+                        .onSubmit(savePassword)
+                    Button(hotspot.buttonTitle(ssid: manager.config.hotspotSSID), action: savePassword)
+                        .disabled(hotspot.password.isEmpty || hotspot.saving)
+                }
+                if let notice = hotspot.notice {
+                    Text(notice).font(.caption).foregroundStyle(.orange)
                 }
                 // macOS has no when-in-use grant for Mac apps: the grant is
                 // recorded as Location Services access for Insomnia.
-                Text("macOS records this grant as Location Services access for Insomnia. Insomnia uses it only to read Wi-Fi network names and never requests your location.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                LabeledContent {
+                    HStack {
+                        Text(locationPermission.statusDescription)
+                        if locationPermission.isDenied {
+                            Button("Open Location Services") {
+                                locationPermission.openLocationServicesSettings()
+                            }
+                        }
+                    }
+                } label: {
+                    Text("Location access")
+                    Text("macOS records this as Location Services access for Insomnia. It is used only to read Wi-Fi network names and find the hotspot; Insomnia never requests your location.")
+                }
+            } header: {
+                Text("Hotspot failover")
+            } footer: {
+                Text("The password is kept in the login keychain, readable without a prompt only by the build of Insomnia that saved it. After a reinstall, enter it again.")
             }
-            Stepper(value: nudgeSeconds, in: 10...900, step: 10) {
-                LabeledContent("Nudge tmux after", value: "\(Int(manager.config.nudgeThreshold)) s offline")
-            }
-            Text("After that long offline, Insomnia types \"continue\" into each pane listed below. Only a pane you have marked with this tmux command is nudged. Mark a dedicated pane, not one you type in.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Text(TmuxNudge.markCommand())
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
-            Toggle("Press Enter after continue", isOn: bind(\.tmuxNudgePressesEnter))
-            Text("Enter submits whatever is already typed in that pane, including a line that was never finished. When off, \"continue\" is typed and nothing submits it.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            ForEach(manager.config.tmuxTargets, id: \.self) { t in
-                HStack {
-                    Text(t).font(.system(.body, design: .monospaced))
-                    Spacer()
-                    removeButton {
-                        update { $0.tmuxTargets.removeAll { $0 == t } }
+            Section {
+                Stepper(value: nudgeSeconds, in: 10...900, step: 10) {
+                    LabeledContent("Nudge after", value: "\(Int(manager.config.nudgeThreshold)) s offline")
+                }
+                LabeledContent {
+                    Button("Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(TmuxNudge.markCommand(), forType: .string)
+                    }
+                } label: {
+                    Text(TmuxNudge.markCommand())
+                        .font(.system(.callout, design: .monospaced))
+                        .textSelection(.enabled)
+                    Text("Only a pane marked with this command is nudged. Mark a dedicated pane, not one you type in.")
+                }
+                Toggle(isOn: bind(\.tmuxNudgePressesEnter)) {
+                    Text("Press Enter after \"continue\"")
+                    Text("Enter submits whatever is already typed in the pane, even an unfinished line. When off, \"continue\" is typed and nothing submits it.")
+                }
+                ForEach(manager.config.tmuxTargets, id: \.self) { t in
+                    HStack {
+                        Text(t).font(.system(.body, design: .monospaced))
+                        Spacer()
+                        removeButton {
+                            update { $0.tmuxTargets.removeAll { $0 == t } }
+                        }
                     }
                 }
+                HStack {
+                    TextField("tmux target", text: $newTmuxTarget, prompt: Text("session:window.pane"))
+                        .labelsHidden()
+                        .onSubmit(addTmuxTarget)
+                    Button("Add", action: addTmuxTarget)
+                        .disabled(newTmuxTarget.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            } header: {
+                Text("tmux nudge")
+            } footer: {
+                Text("After that long offline, Insomnia types \"continue\" into each pane listed here.")
             }
-            HStack {
-                TextField("tmux target (session:window.pane)", text: $newTmuxTarget)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(addTmuxTarget)
-                Button("Add", action: addTmuxTarget)
-                    .disabled(newTmuxTarget.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        } header: {
-            Text("Network failover")
-        } footer: {
-            Text("The password is kept in the login keychain, readable without a prompt only by the build of Insomnia that saved it; after a reinstall, enter it again. Location permission lets macOS reveal Wi-Fi network names and find the configured hotspot.")
         }
     }
 
@@ -475,109 +628,58 @@ struct SettingsView: View {
         newTmuxTarget = ""
     }
 
-    private var appSection: some View {
-        Section("App") {
-            Toggle("Launch at login", isOn: launchAtLogin)
-            loginItemNote
-            LabeledContent("Config") {
-                Text(manager.paths.configFile.path)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-            if LidSimulationBuild.isCompiledIn {
-                Text(LidSimulationBuild.marker)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-        }
-    }
-
-    /// The switch shows what macOS has on file (`LoginItem.isRegistered`:
-    /// enabled or waiting for approval), so a registration that an upgrade
-    /// dropped reads as off even while config.json still says on, and a
-    /// pending one can be withdrawn by turning the switch off; the note
-    /// below explains the state.
-    private var launchAtLogin: Binding<Bool> {
-        Binding(
-            get: { loginItem.isRegistered },
-            set: { on in
-                // Persist only what macOS accepted; a refused change leaves
-                // the flag as it was and its error on screen.
-                update { config in _ = loginItem.set(on, config: &config) }
-            }
-        )
-    }
-
-    /// One line under the switch: the last error, a pending approval with
-    /// the button that opens Login Items, or a flag macOS no longer honours.
-    @ViewBuilder
-    private var loginItemNote: some View {
-        if let error = loginItem.error {
-            Text("Login item: \(error)").font(.caption).foregroundStyle(.red)
-        } else if loginItem.needsApproval {
-            HStack {
-                Text("Waiting for approval in System Settings > General > Login Items. Turn the switch off to withdraw it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Open Login Items") { loginItem.openLoginItems() }
-            }
-        } else if manager.config.launchAtLogin, !loginItem.isRegistered {
-            Text("Login item: macOS reports it \(loginItem.status.description). Turn the switch on to register it again.")
-                .font(.caption)
-                .foregroundStyle(.orange)
-        }
-    }
-
     // MARK: Bundle id lists
 
+    /// The rows of a list of bundle ids, then a row to add one by id or
+    /// from the apps running now.
+    @ViewBuilder
     private func bundleList(
-        title: String,
         items: [String],
         newValue: Binding<String>,
         add: @escaping (String) -> Void,
         remove: @escaping (String) -> Void
     ) -> some View {
-        Group {
-            Text(title).font(.headline)
-            ForEach(items, id: \.self) { id in
-                HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(RunningApps.displayName(for: id))
-                        Text(id).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    removeButton { remove(id) }
+        if items.isEmpty {
+            Text("No apps yet")
+                .foregroundStyle(.secondary)
+        }
+        ForEach(items, id: \.self) { id in
+            HStack(spacing: 10) {
+                Image(nsImage: AppIcons.icon(for: id))
+                    .resizable()
+                    .frame(width: 22, height: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(RunningApps.displayName(for: id))
+                    Text(id).font(.caption).foregroundStyle(.secondary)
                 }
+                Spacer()
+                removeButton { remove(id) }
             }
-            HStack {
-                TextField("Bundle identifier", text: newValue)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        let v = newValue.wrappedValue.trimmingCharacters(in: .whitespaces)
-                        guard !v.isEmpty else { return }
-                        add(v)
-                        newValue.wrappedValue = ""
-                    }
-                Button("Add") {
-                    let v = newValue.wrappedValue.trimmingCharacters(in: .whitespaces)
-                    guard !v.isEmpty else { return }
-                    add(v)
-                    newValue.wrappedValue = ""
-                }
+        }
+        let submit = {
+            let v = newValue.wrappedValue.trimmingCharacters(in: .whitespaces)
+            guard !v.isEmpty else { return }
+            add(v)
+            newValue.wrappedValue = ""
+        }
+        HStack {
+            TextField("Bundle identifier", text: newValue, prompt: Text("Bundle identifier"))
+                .labelsHidden()
+                .onSubmit(submit)
+            Button("Add", action: submit)
                 .disabled(newValue.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
-                Menu("Add running app…") {
-                    let apps = RunningApps.candidates(excluding: items)
-                    if apps.isEmpty {
-                        Text("No other apps running")
-                    }
-                    ForEach(apps, id: \.bundleID) { app in
-                        Button(app.name) { add(app.bundleID) }
-                    }
+            Menu("Running App") {
+                let apps = RunningApps.candidates(excluding: items)
+                if apps.isEmpty {
+                    Text("No other apps running")
                 }
-                .fixedSize()
+                ForEach(apps, id: \.bundleID) { app in
+                    Button(app.name) { add(app.bundleID) }
+                }
             }
+            .fixedSize()
+            .help("Add an app that is running now")
         }
     }
 
@@ -588,10 +690,47 @@ struct SettingsView: View {
         }
         .buttonStyle(.plain)
         .help("Remove")
+        .accessibilityLabel("Remove")
     }
 }
 
-/// Running apps offered by "Add running app…": everything with a bundle id
+/// A small capsule tag next to a row's title.
+private struct Badge: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(Capsule().fill(.quaternary))
+    }
+}
+
+/// App icons for the bundle id lists, looked up once per id while the
+/// process runs. An app that is not installed gets the generic app icon.
+@MainActor
+enum AppIcons {
+    private static var cache: [String: NSImage] = [:]
+
+    static func icon(for bundleID: String) -> NSImage {
+        if let cached = cache[bundleID] { return cached }
+        let icon: NSImage = if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            NSWorkspace.shared.icon(forFile: url.path)
+        } else {
+            NSWorkspace.shared.icon(for: .applicationBundle)
+        }
+        cache[bundleID] = icon
+        return icon
+    }
+}
+
+/// Running apps offered by the "Running App" menu: everything with a bundle id
 /// that is not Apple's own.
 @MainActor
 enum RunningApps {
