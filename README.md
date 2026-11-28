@@ -497,7 +497,10 @@ row in Settings, and sends one notification per outage and network. Set the
 password again with the row's key button; macOS may ask you to allow Insomnia
 to replace the old item, or to unlock the login keychain. Removing a network
 takes it off the list at once, so a join already waiting on the Keychain
-skips it, and then deletes its saved password. The rest of Insomnia,
+skips it, and then deletes its saved password; for another build's item macOS
+asks first, and if you decline, Settings says the password was left in the
+Keychain. Going back to a build older than 0.3.0 leaves no fallback network
+configured, since earlier builds read only a single hotspot. The rest of Insomnia,
 including the battery floor and End, keeps running while a Keychain dialog is
 open. A build signed with a stable identity would keep the items readable
 across upgrades.

@@ -662,7 +662,8 @@ provided by the standalone backstop. Performance effects depend on workload.
   satisfied or the session ends. The list is read again after every
   Keychain wait, so a network removed meanwhile is neither joined nor
   reported. A config.json with the earlier single `hotspotSSID` reads it
-  as the first network.
+  as the first network. An earlier build does not read the list, so going
+  back to one leaves no fallback network configured.
 - The Keychain item is created with an access list naming only the saving
   build (`SecAccessCreate` with the running code as the sole trusted
   application; under ad-hoc signing that is the build's cdhash). Reads run
@@ -708,23 +709,18 @@ provided by the standalone backstop. Performance effects depend on workload.
   `kSecAttrAccessible` is not set: the file-based keychain drops it, and
   the data protection keychain needs an access-group entitlement.
 - Every keychain call the app makes, the failover's reads and the saves
-  and clears in Settings, runs on one serial dispatch queue
+  and deletes in Settings, runs on one serial dispatch queue
   (`KeychainQueue`), never on the main actor. A save can wait on a
   keychain prompt for as long as the user leaves it open, and the battery
   floor, the deadline timer and End keep running meanwhile; one queue also
-  keeps two calls from setting the process-wide prompt switch at once. The
-  Save button reads "Saving…" until the keychain answers, then "Saved"
-  only while the SSID and password fields hold what the save stored: the
-  save uses the SSID that was in the field when it began, so an SSID typed
-  during the wait has no password yet. A failed save's notice stays under
-  the field even when the failover's report changed during the wait; the
-  recheck that change started reads the keychain behind the save, and its
-  answer is dropped. So is the answer of a load still running when a save
-  or clear begins, so it cannot refill a field the user just cleared. A
-  load fills the field only if the field was empty when it began and
-  nobody has edited it since, not even by typing and deleting it again. A
-  recheck that begins meanwhile (the report changed, or the SSID was
-  edited) sets the notice instead of the load, but does not stop the fill.
+  keeps two calls from setting the process-wide prompt switch at once.
+  Settings runs one save at a time, from the add row or a row's password
+  popover; the add row's fields are locked and its button reads
+  "Adding…" until the keychain answers. A failed save leaves the list as
+  it was and says why under the add row or in the popover. Removing a
+  network takes it off the list at once, then deletes its item; a delete
+  the keychain refuses (another build's item needs the prompt, which the
+  user can decline) is shown under the list, and the item stays.
 - Work that waits on `KeychainQueue` checks again, once the wait is over,
   everything it acts on, and drops its answer if any of it changed.
   Networks are added in Settings with their password: the password is
